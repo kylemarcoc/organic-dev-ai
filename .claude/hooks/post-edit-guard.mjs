@@ -88,6 +88,11 @@ const SECRET_PATTERNS = [
 const DYNAMIC_TAILWIND_RE =
   /`[^`]*\b(?:text|bg|border|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|w|h|gap|grid-cols|col-span|ring|outline|from|via|to)-\$\{/;
 
+const HEAVY_ICON_NAMESPACE_PKG_RE =
+  /^(?:lucide-react|@mui\/icons-material|@tabler\/icons-react|@heroicons\/react(?:\/.+)?|react-icons(?:\/.+)?)$/;
+const CLASSIC_JS_SCRIPT_TYPE_RE =
+  /^(?:text|application)\/(?:javascript|ecmascript|x-javascript)$/i;
+
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -200,6 +205,194 @@ function hasNoopenerInTagWindow(maskedLines, index) {
     tagEnd === -1 ? windowText.length : tagEnd + 1,
   );
   return /\bnoopener\b/i.test(tagSlice);
+}
+
+/**
+ * Finds external `<script src="...">` opening tags in comment-masked HTML lines that lack
+ * `defer`, `async`, or a non-blocking `type` (such as `type="module"`).
+ * @param {string[]} maskedLines
+ * @returns {Array<{ lineIndex: number }>}
+ */
+function findRenderBlockingScripts(maskedLines) {
+  const joined = maskedLines.join("\n");
+  const lineOffsets = [0];
+  for (let idx = 0; idx < joined.length; idx += 1) {
+    if (joined[idx] === "\n") {
+      lineOffsets.push(idx + 1);
+    }
+  }
+
+  const offsetToLine = (offset) => {
+    let lo = 0;
+    let hi = lineOffsets.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (lineOffsets[mid] <= offset) {
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return Math.max(0, hi);
+  };
+
+  const hits = [];
+  const openRe = /<script(?=[\s/>])/gi;
+  let match;
+  while ((match = openRe.exec(joined)) !== null) {
+    const start = match.index;
+    let end = start + match[0].length;
+    let quote = null;
+    while (end < joined.length) {
+      const ch = joined[end];
+      if (quote) {
+        if (ch === quote) quote = null;
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        end += 1;
+        break;
+      }
+      end += 1;
+    }
+
+    const openTag = joined.slice(start, end);
+    if (!/\bsrc\s*=\s*(?:"[^"]+"|'[^']+'|[^\s>]+)/i.test(openTag)) {
+      continue;
+    }
+    if (/\b(?:defer|async)\b/i.test(openTag)) {
+      continue;
+    }
+    const typeMatch = openTag.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    if (typeMatch) {
+      const scriptType = (typeMatch[1] ?? typeMatch[2] ?? typeMatch[3] ?? "").trim();
+      if (scriptType && !CLASSIC_JS_SCRIPT_TYPE_RE.test(scriptType)) {
+        continue;
+      }
+    }
+    hits.push({ lineIndex: offsetToLine(start) });
+  }
+
+  return hits;
+}
+
+/**
+ * Finds runtime imports that pull full non-tree-shakable packages (`lodash` root or
+ * `import * as ...` from large icon libraries), skipping `import type` and type-only specifiers.
+ * @param {string} src
+ * @returns {Array<{ kind: "lodash-root" | "icon-namespace", specifier: string, lineIndex: number, startLineIndex: number }>}
+ */
+function findUnshakenLibraryImports(src) {
+  const tokens = tokenizeJsTs(src);
+  const hits = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  const updateDepth = (tok) => {
+    if (tok.type !== "punct") return;
+    if (tok.value === "{") braceDepth += 1;
+    else if (tok.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (tok.value === "(") parenDepth += 1;
+    else if (tok.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (tok.value === "[") bracketDepth += 1;
+    else if (tok.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const atTopLevel = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+
+    if (atTopLevel && tok.type === "ident" && tok.value === "import" && prev?.value !== ".") {
+      const next = tokens[i + 1];
+      if (!next) break;
+
+      if (next.type === "string") {
+        if (next.value === "lodash") {
+          hits.push({
+            kind: "lodash-root",
+            specifier: next.value,
+            lineIndex: next.lineIdx,
+            startLineIndex: tok.lineIdx,
+          });
+        }
+        i += 1;
+        continue;
+      }
+
+      if (next.type === "punct" && (next.value === "(" || next.value === ".")) {
+        continue;
+      }
+
+      const clause = [];
+      let j = i + 1;
+      let innerBrace = 0;
+      let foundFrom = -1;
+      while (j < tokens.length) {
+        const t = tokens[j];
+        if (innerBrace === 0 && t.type === "punct" && t.value === ";") {
+          break;
+        }
+        if (
+          innerBrace === 0 &&
+          t.type === "ident" &&
+          t.value === "from" &&
+          tokens[j + 1]?.type === "string"
+        ) {
+          foundFrom = j;
+          break;
+        }
+        if (t.type === "punct" && t.value === "{") innerBrace += 1;
+        else if (t.type === "punct" && t.value === "}") innerBrace = Math.max(0, innerBrace - 1);
+        clause.push(t);
+        j += 1;
+      }
+
+      if (foundFrom !== -1) {
+        const specTok = tokens[foundFrom + 1];
+        const isWholeTypeImport =
+          clause.length > 1 &&
+          clause[0].type === "ident" &&
+          clause[0].value === "type" &&
+          !(clause[1].type === "punct" && clause[1].value === ",");
+        const isOnlyTypeNamed =
+          !isWholeTypeImport &&
+          clause.length >= 2 &&
+          clause[0].type === "punct" &&
+          clause[0].value === "{" &&
+          clause[clause.length - 1].type === "punct" &&
+          clause[clause.length - 1].value === "}" &&
+          isAllInlineTypeSpecifiers(clause.slice(1, -1));
+
+        if (!isWholeTypeImport && !isOnlyTypeNamed) {
+          const specifier = specTok.value;
+          const hasNamespaceImport = clause.some((t) => t.type === "punct" && t.value === "*");
+          if (specifier === "lodash") {
+            hits.push({
+              kind: "lodash-root",
+              specifier,
+              lineIndex: specTok.lineIdx,
+              startLineIndex: tok.lineIdx,
+            });
+          } else if (hasNamespaceImport && HEAVY_ICON_NAMESPACE_PKG_RE.test(specifier)) {
+            hits.push({
+              kind: "icon-namespace",
+              specifier,
+              lineIndex: specTok.lineIdx,
+              startLineIndex: tok.lineIdx,
+            });
+          }
+        }
+        i = foundFrom + 1;
+        continue;
+      }
+    }
+
+    updateDepth(tok);
+  }
+
+  return hits;
 }
 
 const FEATURE_LAYER_PATH_RE = /^(.*(?:^|\/)src)\/(shared|features)\/(.+)$/;
@@ -1922,6 +2115,39 @@ export function evaluatePostEdit(filePath, content) {
         cycle.lineIndex,
         `Circular runtime dependency detected: \`${cycle.cycleDisplay}\`.`,
         "Break the cycle by extracting shared code into a lower-level module (e.g., `lib/` or `src/shared/`), using `import type` for type-only references, or inverting control via callbacks/parameters.",
+      );
+    }
+
+    // 20. no-unshaken-library-import (Tier 2: warn, performance.md)
+    for (const hit of findUnshakenLibraryImports(content)) {
+      if (
+        hit.startLineIndex !== hit.lineIndex &&
+        hasValidIgnore(lines, hit.startLineIndex, "no-unshaken-library-import")
+      ) {
+        continue;
+      }
+      const message =
+        hit.kind === "lodash-root"
+          ? 'Root `"lodash"` import pulls the CommonJS bundle and hinders tree-shaking.'
+          : `Namespace import (\`import * as ...\`) from \`"${hit.specifier}"\` disables tree-shaking and bundles the entire icon set.`;
+      const remediation =
+        hit.kind === "lodash-root"
+          ? 'Prefer native JS/TS, named imports from `"lodash-es"`, or subpath imports (e.g., `"lodash/debounce"`).'
+          : `Import only the specific icons you render by name from \`"${hit.specifier}"\`.`;
+      record("warn", "no-unshaken-library-import", "performance.md", hit.lineIndex, message, remediation);
+    }
+  }
+
+  // 21. no-render-blocking-script (Tier 2: warn, performance.md)
+  if (isHtml) {
+    for (const hit of findRenderBlockingScripts(maskedLines)) {
+      record(
+        "warn",
+        "no-render-blocking-script",
+        "performance.md",
+        hit.lineIndex,
+        'External `<script src="...">` without `type="module"`, `defer`, or `async` blocks HTML parsing and delays LCP.',
+        'Add `type="module"`, `defer`, or `async` to external scripts in HTML.',
       );
     }
   }

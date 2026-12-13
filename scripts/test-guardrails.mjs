@@ -966,6 +966,88 @@ test("post-edit-guard allows type-only cycles, acyclic diamonds, unrelated downs
   assert.equal(evaluatePostEdit(cycA, ignoredMultiLine).blocking.length, 0);
 });
 
+test("post-edit-guard warns on unshaken library imports and render-blocking HTML scripts", () => {
+  const unshakenSample = [
+    'import _ from "lodash";',
+    'import { debounce } from "lodash";',
+    "import {",
+    "  throttle,",
+    '} from "lodash";',
+    'import * as Icons from "lucide-react";',
+    'import * as MuiIcons from "@mui/icons-material";',
+    'import * as FaIcons from "react-icons/fa";',
+    'import * as HeroIcons from "@heroicons/react/24/outline";',
+    "export const x = [_, debounce, throttle, Icons, MuiIcons, FaIcons, HeroIcons];",
+  ].join("\n");
+
+  const unshakenRes = evaluatePostEdit("src/features/dashboard/components/Toolbar.tsx", unshakenSample);
+  assert.equal(unshakenRes.blocking.length, 0);
+  const unshakenWarnings = unshakenRes.warnings.filter(
+    (w) => w.ruleId === "no-unshaken-library-import",
+  );
+  assert.equal(unshakenWarnings.length, 7);
+  assert.ok(unshakenWarnings.every((w) => w.sourceRule === "performance.md"));
+
+  const cleanImports = [
+    'import debounce from "lodash/debounce";',
+    'import { throttle } from "lodash-es";',
+    'import type { DebouncedFunc } from "lodash";',
+    'import { type ThrottleSettings } from "lodash";',
+    'import { Search, Plus } from "lucide-react";',
+    "// guardrail-ignore no-unshaken-library-import: dynamic icon registry",
+    'import * as DynamicIcons from "lucide-react";',
+    "// guardrail-ignore no-unshaken-library-import: legacy adapter pending migration",
+    "import {",
+    "  merge,",
+    '} from "lodash";',
+    "export const ok = [debounce, throttle, Search, Plus, DynamicIcons, merge];",
+  ].join("\n");
+
+  const cleanImportRes = evaluatePostEdit("src/features/dashboard/components/Clean.tsx", cleanImports);
+  assert.deepEqual(cleanImportRes.blocking, []);
+  assert.deepEqual(cleanImportRes.warnings, []);
+
+  // Test files are exempt from no-unshaken-library-import
+  const testImportRes = evaluatePostEdit(
+    "src/features/dashboard/components/Toolbar.test.tsx",
+    'import * as Icons from "lucide-react";\nexport const count = Object.keys(Icons).length;\n',
+  );
+  assert.equal(
+    testImportRes.warnings.filter((w) => w.ruleId === "no-unshaken-library-import").length,
+    0,
+  );
+
+  const htmlBlocking = [
+    "<!doctype html>",
+    "<html>",
+    "  <head>",
+    '    <script src="https://cdn.example.com/vendor.js"></script>',
+    "    <script",
+    '      type="text/javascript"',
+    '      src="/legacy.js"',
+    "    ></script>",
+    '    <script type="module" src="/src/main.tsx"></script>',
+    '    <script defer src="https://cdn.example.com/deferred.js"></script>',
+    '    <script async src="https://cdn.example.com/analytics.js"></script>',
+    '    <script type="application/ld+json" src="/schema.json"></script>',
+    "    <script>window.__BOOT__ = true;</script>",
+    '    <!-- <script src="/commented-out.js"></script> -->',
+    "    <!-- guardrail-ignore no-render-blocking-script: theme bootstrap avoids FOUC -->",
+    '    <script src="/theme-init.js"></script>',
+    "  </head>",
+    "</html>",
+  ].join("\n");
+
+  const htmlRes = evaluatePostEdit("index.html", htmlBlocking);
+  assert.deepEqual(htmlRes.blocking, []);
+  const scriptWarnings = htmlRes.warnings.filter((w) => w.ruleId === "no-render-blocking-script");
+  assert.deepEqual(
+    scriptWarnings.map((w) => w.line),
+    [4, 5],
+  );
+  assert.ok(scriptWarnings.every((w) => w.sourceRule === "performance.md"));
+});
+
 test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalContext on Tier 2", (t) => {
   const dir = makeTempDir(t, "organic-post-hook-");
 
@@ -1162,6 +1244,7 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
   assert.match(eslintContent, /\*\*\/src\/features\/\*\*\/\*\.\{ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/features\/\*\/api\/\*\*\/\*\.\{ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/features\/\*\/lib\/\*\*\/\*\.\{ts,tsx\}/);
+  assert.match(eslintContent, /name:\s*"lodash"/);
 
   const tsconfigTemplate = path.join(REPO_ROOT, "templates", "tsconfig.strict.json");
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigTemplate, "utf8"));
@@ -1178,8 +1261,9 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 10);
+  assert.ok(result.checkedRules.length >= 11);
   assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/performance.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/react-hook-form.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/zod.md"));
   assert.ok(result.checkedSkills.length >= 2);
