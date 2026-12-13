@@ -92,6 +92,18 @@ const HEAVY_ICON_NAMESPACE_PKG_RE =
   /^(?:lucide-react|@mui\/icons-material|@tabler\/icons-react|@heroicons\/react(?:\/.+)?|react-icons(?:\/.+)?)$/;
 const CLASSIC_JS_SCRIPT_TYPE_RE =
   /^(?:text|application)\/(?:javascript|ecmascript|x-javascript)$/i;
+const ZUSTAND_FAST_HINT_RE =
+  /(?:["']zustand(?:\/[^"']*)?["']|\buse[A-Z]\w*Store\b|\buseStore\b)/;
+const ZUSTAND_STORE_HOOK_RE = /^use(?:[A-Z]\w*Store|Store)$/;
+const ZUSTAND_STORE_SPECIFIER_RE =
+  /(?:^|\/)(?:stores?\/|[^/]*[.-]store(?:$|\.)|[^/]*Store(?:$|\.))/;
+const NON_ZUSTAND_STATE_PKGS = new Set([
+  "react-redux",
+  "mobx",
+  "mobx-react",
+  "mobx-react-lite",
+  "jotai",
+]);
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -1542,6 +1554,984 @@ function findCircularDependencies(filePath, content) {
 }
 
 /**
+ * Skips optional TypeScript generic type arguments `<...>` starting at `idx` when immediately
+ * followed by `(`. Returns the index of `(` or `-1` if `idx` does not lead to a call.
+ * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
+ * @param {number} idx
+ * @returns {number}
+ */
+function findCallOpenParenAfterOptionalGenerics(tokens, idx) {
+  if (idx >= tokens.length) return -1;
+  if (tokens[idx].type === "punct" && tokens[idx].value === "(") {
+    return idx;
+  }
+  if (tokens[idx].type !== "other" || tokens[idx].value !== "<") {
+    return -1;
+  }
+  let angleDepth = 0;
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  for (let i = idx; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t.type === "punct") {
+      if (t.value === "(") parenDepth += 1;
+      else if (t.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (t.value === "{") braceDepth += 1;
+      else if (t.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+      else if (t.value === "[") bracketDepth += 1;
+      else if (t.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+      else if (t.value === ";" && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+        return -1;
+      }
+    } else if (t.type === "other" && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
+      if (t.value === "<") {
+        angleDepth += 1;
+      } else if (t.value === ">" && tokens[i - 1]?.value !== "=") {
+        angleDepth -= 1;
+        if (angleDepth === 0) {
+          return tokens[i + 1]?.type === "punct" && tokens[i + 1]?.value === "(" ? i + 1 : -1;
+        }
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Splits a call expression's argument list starting at `openParenIdx` (`(`) into top-level
+ * argument token slices. Returns `null` if unbalanced.
+ * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
+ * @param {number} openParenIdx
+ * @returns {{ args: Array<Array<{ type: string, value: string, lineIdx: number }>>, closeParenIdx: number } | null}
+ */
+function splitCallArgsTokens(tokens, openParenIdx) {
+  if (tokens[openParenIdx]?.type !== "punct" || tokens[openParenIdx]?.value !== "(") {
+    return null;
+  }
+  const args = [];
+  let current = [];
+  let parenDepth = 1;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+
+  for (let i = openParenIdx + 1; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t.type === "punct") {
+      if (t.value === "(") {
+        parenDepth += 1;
+      } else if (t.value === ")") {
+        parenDepth -= 1;
+        if (parenDepth === 0) {
+          if (current.length > 0) {
+            args.push(current);
+          }
+          return { args, closeParenIdx: i };
+        }
+      } else if (t.value === "{") {
+        braceDepth += 1;
+      } else if (t.value === "}") {
+        braceDepth = Math.max(0, braceDepth - 1);
+      } else if (t.value === "[") {
+        bracketDepth += 1;
+      } else if (t.value === "]") {
+        bracketDepth = Math.max(0, bracketDepth - 1);
+      } else if (t.value === "," && parenDepth === 1 && braceDepth === 0 && bracketDepth === 0) {
+        args.push(current);
+        current = [];
+        continue;
+      }
+    }
+    current.push(t);
+  }
+  return null;
+}
+
+/**
+ * Finds the matching closing punctuation token index for `(`, `{`, or `[`.
+ * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
+ * @param {number} openIdx
+ * @param {string} openChar
+ * @param {string} closeChar
+ * @returns {number}
+ */
+function findMatchingPunctToken(tokens, openIdx, openChar, closeChar) {
+  if (tokens[openIdx]?.type !== "punct" || tokens[openIdx]?.value !== openChar) {
+    return -1;
+  }
+  let depth = 0;
+  for (let i = openIdx; i < tokens.length; i += 1) {
+    const t = tokens[i];
+    if (t.type === "punct") {
+      if (t.value === openChar) depth += 1;
+      else if (t.value === closeChar) {
+        depth -= 1;
+        if (depth === 0) return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Parses non-type default and named bindings from an ES `import <clause> from "<spec>"` clause.
+ * @param {Array<{ type: string, value: string }>} clause
+ * @returns {Array<{ imported: string, local: string }>}
+ */
+function parseImportClauseBindings(clause) {
+  const bindings = [];
+  if (clause.length === 0) return bindings;
+
+  let i = 0;
+  // Default import: `import Foo from "..."` or `import Foo, { ... } from "..."`
+  if (clause[i].type === "ident" && clause[i].value !== "type") {
+    bindings.push({ imported: "default", local: clause[i].value });
+    i += 1;
+    if (clause[i]?.type === "punct" && clause[i]?.value === ",") {
+      i += 1;
+    }
+  }
+
+  // Named imports: `{ a, b as c, type T }`
+  if (clause[i]?.type === "punct" && clause[i]?.value === "{") {
+    const inner = [];
+    i += 1;
+    while (i < clause.length && !(clause[i].type === "punct" && clause[i].value === "}")) {
+      inner.push(clause[i]);
+      i += 1;
+    }
+
+    const groups = [];
+    let current = [];
+    for (const t of inner) {
+      if (t.type === "punct" && t.value === ",") {
+        if (current.length > 0) {
+          groups.push(current);
+          current = [];
+        }
+        continue;
+      }
+      current.push(t);
+    }
+    if (current.length > 0) groups.push(current);
+
+    for (const g of groups) {
+      if (
+        g.length >= 2 &&
+        g[0].type === "ident" &&
+        g[0].value === "type" &&
+        !(g[1].type === "ident" && g[1].value === "as")
+      ) {
+        continue;
+      }
+      if (g.length === 1 && g[0].type === "ident") {
+        bindings.push({ imported: g[0].value, local: g[0].value });
+      } else if (
+        g.length >= 3 &&
+        g[0].type === "ident" &&
+        g[1].type === "ident" &&
+        g[1].value === "as" &&
+        g[2].type === "ident"
+      ) {
+        bindings.push({ imported: g[0].value, local: g[2].value });
+      }
+    }
+  }
+
+  return bindings;
+}
+
+/**
+ * Checks whether a block body `{ ... }` directly returns a fresh object or array literal at its
+ * own function level (ignoring nested functions/arrows).
+ * @param {Array<{ type: string, value: string }>} blockTokens
+ * @returns {boolean}
+ */
+function blockReturnsFreshLiteral(blockTokens) {
+  let braceDepth = 0;
+  let nestedFnDepth = 0;
+
+  for (let i = 0; i < blockTokens.length; i += 1) {
+    const t = blockTokens[i];
+    if (t.type === "punct") {
+      if (t.value === "{") {
+        braceDepth += 1;
+        continue;
+      }
+      if (t.value === "}") {
+        if (nestedFnDepth > 0 && braceDepth === nestedFnDepth) {
+          nestedFnDepth = 0;
+        }
+        braceDepth = Math.max(0, braceDepth - 1);
+        continue;
+      }
+    }
+
+    if (braceDepth === 1 && nestedFnDepth === 0) {
+      if (
+        (t.type === "ident" && t.value === "function") ||
+        (t.type === "other" && t.value === "=" && blockTokens[i + 1]?.value === ">")
+      ) {
+        // Track nested function block if it opens a `{`
+        for (let j = i + 1; j < blockTokens.length; j += 1) {
+          if (blockTokens[j].type === "punct" && blockTokens[j].value === "{") {
+            nestedFnDepth = braceDepth + 1;
+            break;
+          }
+          if (blockTokens[j].type === "punct" && blockTokens[j].value === ";") {
+            break;
+          }
+        }
+        continue;
+      }
+
+      if (t.type === "ident" && t.value === "return") {
+        const next = blockTokens[i + 1];
+        const afterNext = blockTokens[i + 2];
+        if (!next) continue;
+        if (next.type === "punct" && (next.value === "{" || next.value === "[")) {
+          return true;
+        }
+        if (
+          next.type === "punct" &&
+          next.value === "(" &&
+          afterNext?.type === "punct" &&
+          (afterNext.value === "{" || afterNext.value === "[")
+        ) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a Zustand selector argument is an inline function returning a fresh object or
+ * array literal without `useShallow(...)` wrapping (causing infinite loops in Zustand v5).
+ * @param {Array<{ type: string, value: string, lineIdx: number }>} argTokens
+ * @param {Set<string>} useShallowNames
+ * @returns {boolean}
+ */
+function isUnwrappedObjectOrArraySelector(argTokens, useShallowNames) {
+  if (argTokens.length === 0) return false;
+  if (
+    argTokens[0].type === "ident" &&
+    (useShallowNames.has(argTokens[0].value) || argTokens[0].value === "useShallow")
+  ) {
+    return false;
+  }
+
+  // `function(s) { return { ... }; }`
+  if (argTokens[0].type === "ident" && argTokens[0].value === "function") {
+    let parenDepth = 0;
+    for (let i = 1; i < argTokens.length; i += 1) {
+      const t = argTokens[i];
+      if (t.type === "punct" && t.value === "(") parenDepth += 1;
+      else if (t.type === "punct" && t.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (parenDepth === 0 && t.type === "punct" && t.value === "{") {
+        const closeIdx = findMatchingPunctToken(argTokens, i, "{", "}");
+        if (closeIdx !== -1) {
+          return blockReturnsFreshLiteral(argTokens.slice(i, closeIdx + 1));
+        }
+        break;
+      }
+    }
+    return false;
+  }
+
+  // Arrow selector: `(s) => ({ ... })`, `s => [s.a, s.b]`, or `(s) => { return { ... }; }`
+  let parenDepth = 0;
+  let braceDepth = 0;
+  let bracketDepth = 0;
+  let arrowIdx = -1;
+  for (let i = 0; i < argTokens.length - 1; i += 1) {
+    const t = argTokens[i];
+    if (t.type === "punct") {
+      if (t.value === "(") parenDepth += 1;
+      else if (t.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (t.value === "{") braceDepth += 1;
+      else if (t.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+      else if (t.value === "[") bracketDepth += 1;
+      else if (t.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+      continue;
+    }
+    if (
+      parenDepth === 0 &&
+      braceDepth === 0 &&
+      bracketDepth === 0 &&
+      t.type === "other" &&
+      t.value === "=" &&
+      argTokens[i + 1]?.type === "other" &&
+      argTokens[i + 1]?.value === ">"
+    ) {
+      arrowIdx = i;
+      break;
+    }
+  }
+
+  if (arrowIdx === -1) return false;
+  const body = argTokens.slice(arrowIdx + 2);
+  if (body.length === 0) return false;
+
+  if (body[0].type === "punct" && body[0].value === "[") {
+    return true;
+  }
+  if (
+    body[0].type === "punct" &&
+    body[0].value === "(" &&
+    body[1]?.type === "punct" &&
+    (body[1].value === "{" || body[1].value === "[")
+  ) {
+    return true;
+  }
+  if (body[0].type === "punct" && body[0].value === "{") {
+    const closeIdx = findMatchingPunctToken(body, 0, "{", "}");
+    if (closeIdx !== -1) {
+      return blockReturnsFreshLiteral(body.slice(0, closeIdx + 1));
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a `persist(creator, options)` object literal omits `partialize` (and has no spread).
+ * @param {Array<{ type: string, value: string }>} optionsTokens
+ * @returns {boolean}
+ */
+function persistOptionsMissingPartialize(optionsTokens) {
+  if (
+    optionsTokens.length < 2 ||
+    optionsTokens[0].type !== "punct" ||
+    optionsTokens[0].value !== "{" ||
+    optionsTokens[optionsTokens.length - 1].type !== "punct" ||
+    optionsTokens[optionsTokens.length - 1].value !== "}"
+  ) {
+    return false;
+  }
+
+  let depth = 0;
+  for (let i = 1; i < optionsTokens.length - 1; i += 1) {
+    const t = optionsTokens[i];
+    if (t.type === "punct") {
+      if (t.value === "{" || t.value === "(" || t.value === "[") {
+        depth += 1;
+        continue;
+      }
+      if (t.value === "}" || t.value === ")" || t.value === "]") {
+        depth = Math.max(0, depth - 1);
+        continue;
+      }
+      if (
+        depth === 0 &&
+        t.value === "." &&
+        optionsTokens[i + 1]?.value === "." &&
+        optionsTokens[i + 2]?.value === "."
+      ) {
+        return false;
+      }
+    }
+
+    if (depth === 0 && t.type === "ident" && t.value === "partialize") {
+      const prev = optionsTokens[i - 1];
+      const next = optionsTokens[i + 1];
+      const afterStartOrComma =
+        prev?.type === "punct" && (prev.value === "{" || prev.value === ",");
+      const validPropNext =
+        (next?.type === "other" && next.value === ":") ||
+        (next?.type === "punct" && (next.value === "(" || next.value === "," || next.value === "}"));
+      if (afterStartOrComma && validPropNext) {
+        return false;
+      }
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Identifies opening `{` token indices that start a PascalCase React component body so `create(...)`
+ * invoked inside component render bodies can be caught deterministically.
+ * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
+ * @returns {Set<number>}
+ */
+function findComponentBodyBraceIndices(tokens) {
+  const componentBraces = new Set();
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const t = tokens[i];
+
+    // `function ComponentName(...) { ... }`
+    if (
+      t.type === "ident" &&
+      t.value === "function" &&
+      tokens[i + 1]?.type === "ident" &&
+      /^[A-Z]/.test(tokens[i + 1].value)
+    ) {
+      const openParen = findCallOpenParenAfterOptionalGenerics(tokens, i + 2);
+      if (openParen !== -1) {
+        const closeParen = findMatchingPunctToken(tokens, openParen, "(", ")");
+        if (closeParen !== -1) {
+          for (let j = closeParen + 1; j < tokens.length; j += 1) {
+            if (tokens[j].type === "punct" && tokens[j].value === "{") {
+              componentBraces.add(j);
+              break;
+            }
+            if (tokens[j].type === "punct" && tokens[j].value === ";") {
+              break;
+            }
+          }
+        }
+      }
+      continue;
+    }
+
+    // `const ComponentName = (...) => { ... }` / `const ComponentName: FC = function(...) { ... }`
+    if (
+      t.type === "ident" &&
+      (t.value === "const" || t.value === "let" || t.value === "var") &&
+      tokens[i + 1]?.type === "ident" &&
+      /^[A-Z]/.test(tokens[i + 1].value)
+    ) {
+      let eqIdx = -1;
+      let braceDepth = 0;
+      let parenDepth = 0;
+      let bracketDepth = 0;
+      for (let j = i + 2; j < tokens.length; j += 1) {
+        const cur = tokens[j];
+        if (cur.type === "punct") {
+          if (cur.value === "{") braceDepth += 1;
+          else if (cur.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+          else if (cur.value === "(") parenDepth += 1;
+          else if (cur.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+          else if (cur.value === "[") bracketDepth += 1;
+          else if (cur.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+          else if (cur.value === ";" && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
+            break;
+          }
+        } else if (
+          braceDepth === 0 &&
+          parenDepth === 0 &&
+          bracketDepth === 0 &&
+          cur.type === "other" &&
+          cur.value === "=" &&
+          tokens[j + 1]?.value !== ">"
+        ) {
+          eqIdx = j;
+          break;
+        }
+      }
+
+      if (eqIdx === -1) continue;
+
+      // Scan forward from `=` (allowing wrappers like `memo(...)` / `forwardRef(...)`) to arrow or function body
+      let cursor = eqIdx + 1;
+      for (let step = 0; step < 3; step += 1) {
+        if (tokens[cursor]?.type === "ident" && tokens[cursor + 1]?.value === ".") {
+          cursor += 2;
+        }
+        if (
+          tokens[cursor]?.type === "ident" &&
+          (tokens[cursor].value === "memo" || tokens[cursor].value === "forwardRef")
+        ) {
+          const openP = findCallOpenParenAfterOptionalGenerics(tokens, cursor + 1);
+          if (openP !== -1) {
+            cursor = openP + 1;
+            continue;
+          }
+        }
+        break;
+      }
+
+      if (tokens[cursor]?.type === "ident" && tokens[cursor].value === "function") {
+        let fnIdx = cursor + 1;
+        if (tokens[fnIdx]?.type === "ident") fnIdx += 1;
+        const openP = findCallOpenParenAfterOptionalGenerics(tokens, fnIdx);
+        const closeP = openP !== -1 ? findMatchingPunctToken(tokens, openP, "(", ")") : -1;
+        if (closeP !== -1) {
+          for (let j = closeP + 1; j < tokens.length; j += 1) {
+            if (tokens[j].type === "punct" && tokens[j].value === "{") {
+              componentBraces.add(j);
+              break;
+            }
+            if (tokens[j].type === "punct" && tokens[j].value === ";") break;
+          }
+        }
+        continue;
+      }
+
+      // Arrow component: `(...) => { ... }` or `props => { ... }`
+      let pDepth = 0;
+      let bDepth = 0;
+      let brDepth = 0;
+      for (let j = cursor; j < tokens.length - 1; j += 1) {
+        const cur = tokens[j];
+        if (cur.type === "punct") {
+          if (cur.value === "(") pDepth += 1;
+          else if (cur.value === ")") pDepth = Math.max(0, pDepth - 1);
+          else if (cur.value === "{") bDepth += 1;
+          else if (cur.value === "}") bDepth = Math.max(0, bDepth - 1);
+          else if (cur.value === "[") brDepth += 1;
+          else if (cur.value === "]") brDepth = Math.max(0, brDepth - 1);
+          else if (cur.value === ";" && pDepth === 0 && bDepth === 0 && brDepth === 0) break;
+        } else if (
+          pDepth === 0 &&
+          bDepth === 0 &&
+          brDepth === 0 &&
+          cur.type === "other" &&
+          cur.value === "=" &&
+          tokens[j + 1]?.type === "other" &&
+          tokens[j + 1]?.value === ">"
+        ) {
+          if (tokens[j + 2]?.type === "punct" && tokens[j + 2]?.value === "{") {
+            componentBraces.add(j + 2);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  return componentBraces;
+}
+
+/**
+ * Finds deterministic Zustand v5 guardrail violations and warnings across store and consumer files.
+ * @param {string} filePath
+ * @param {string} content
+ * @param {boolean} isTestFile
+ * @returns {Array<{ severity: "block" | "warn", ruleId: string, lineIndex: number, message: string, remediation: string }>}
+ */
+function findZustandIssues(filePath, content, isTestFile) {
+  if (!ZUSTAND_FAST_HINT_RE.test(content)) {
+    return [];
+  }
+
+  const tokens = tokenizeJsTs(content);
+  const zustandCreateNames = new Set();
+  const zustandTraditionalCreateNames = new Set();
+  const zustandUseStoreNames = new Set();
+  const zustandShallowNames = new Set();
+  const zustandUseShallowNames = new Set();
+  const zustandPersistNames = new Set();
+  let usesZustandPackage = false;
+  let usesOtherStateLib = false;
+  /** @type {Array<{ localName: string, specifier: string }>} */
+  const importedStoreCandidates = [];
+
+  // Pass 1: Collect top-level import bindings
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const atTopLevel = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+
+    if (atTopLevel && tok.type === "ident" && tok.value === "import" && prev?.value !== ".") {
+      const next = tokens[i + 1];
+      if (!next) break;
+      if (next.type === "string") {
+        i += 1;
+        continue;
+      }
+      if (next.type === "punct" && (next.value === "(" || next.value === ".")) {
+        continue;
+      }
+
+      const clause = [];
+      let j = i + 1;
+      let innerBrace = 0;
+      let foundFrom = -1;
+      while (j < tokens.length) {
+        const t = tokens[j];
+        if (innerBrace === 0 && t.type === "punct" && t.value === ";") break;
+        if (
+          innerBrace === 0 &&
+          t.type === "ident" &&
+          t.value === "from" &&
+          tokens[j + 1]?.type === "string"
+        ) {
+          foundFrom = j;
+          break;
+        }
+        if (t.type === "punct" && t.value === "{") innerBrace += 1;
+        else if (t.type === "punct" && t.value === "}") innerBrace = Math.max(0, innerBrace - 1);
+        clause.push(t);
+        j += 1;
+      }
+
+      if (foundFrom !== -1) {
+        const specifier = tokens[foundFrom + 1].value;
+        const isWholeTypeImport =
+          clause.length > 1 &&
+          clause[0].type === "ident" &&
+          clause[0].value === "type" &&
+          !(clause[1].type === "punct" && clause[1].value === ",");
+
+        if (!isWholeTypeImport) {
+          const bindings = parseImportClauseBindings(clause);
+          if (specifier === "zustand" || specifier.startsWith("zustand/")) {
+            usesZustandPackage = true;
+            if (specifier === "zustand" || specifier === "zustand/react") {
+              for (const b of bindings) {
+                if (b.imported === "create" || b.imported === "default") {
+                  zustandCreateNames.add(b.local);
+                } else if (b.imported === "useStore") {
+                  zustandUseStoreNames.add(b.local);
+                }
+              }
+            } else if (specifier === "zustand/traditional") {
+              for (const b of bindings) {
+                if (b.imported === "createWithEqualityFn") {
+                  zustandTraditionalCreateNames.add(b.local);
+                }
+              }
+            } else if (specifier === "zustand/shallow" || specifier === "zustand/vanilla/shallow") {
+              for (const b of bindings) {
+                if (b.imported === "shallow" || b.imported === "default") {
+                  zustandShallowNames.add(b.local);
+                }
+              }
+            } else if (specifier === "zustand/react/shallow") {
+              for (const b of bindings) {
+                if (b.imported === "useShallow" || b.imported === "default") {
+                  zustandUseShallowNames.add(b.local);
+                }
+              }
+            } else if (specifier === "zustand/middleware") {
+              for (const b of bindings) {
+                if (b.imported === "persist") {
+                  zustandPersistNames.add(b.local);
+                }
+              }
+            }
+          } else if (NON_ZUSTAND_STATE_PKGS.has(specifier)) {
+            usesOtherStateLib = true;
+          } else if (
+            specifier.startsWith("./") ||
+            specifier.startsWith("../") ||
+            specifier.startsWith("@/")
+          ) {
+            for (const b of bindings) {
+              if (ZUSTAND_STORE_HOOK_RE.test(b.local)) {
+                importedStoreCandidates.push({ localName: b.local, specifier });
+              }
+            }
+          }
+        }
+        i = foundFrom + 1;
+        continue;
+      }
+    }
+
+    if (tok.type === "punct") {
+      if (tok.value === "{") braceDepth += 1;
+      else if (tok.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+      else if (tok.value === "(") parenDepth += 1;
+      else if (tok.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (tok.value === "[") bracketDepth += 1;
+      else if (tok.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    }
+  }
+
+  /** @type {Map<string, { confirmedForUnscoped: boolean, isTraditional: boolean }>} */
+  const boundStoreHooks = new Map();
+
+  // Pass 2: Resolve imported store hooks (verify on disk when present to prevent false positives)
+  if (importedStoreCandidates.length > 0) {
+    const startAbs = path.resolve(filePath);
+    const startKey = canonicalPathKey(startAbs);
+    const { aliases } = buildAliasContext(startAbs);
+    const statCache = new Map();
+
+    for (const candidate of importedStoreCandidates) {
+      const resolved = resolveLocalModule(candidate.specifier, startAbs, aliases, startKey, statCache);
+      const isStorePath = ZUSTAND_STORE_SPECIFIER_RE.test(candidate.specifier);
+
+      if (resolved && canonicalPathKey(resolved) !== startKey) {
+        let targetSrc = null;
+        try {
+          const stat = fs.statSync(resolved);
+          if (stat.isFile() && stat.size <= MAX_FILE_BYTES) {
+            targetSrc = fs.readFileSync(resolved, "utf8");
+          }
+        } catch {
+          targetSrc = null;
+        }
+
+        if (targetSrc !== null) {
+          if (/["']zustand(?:\/[^"']*)?["']/.test(targetSrc)) {
+            const isTraditional =
+              /\bcreateWithEqualityFn\b/.test(targetSrc) && !/\bcreate\s*[<(]/.test(targetSrc);
+            boundStoreHooks.set(candidate.localName, {
+              confirmedForUnscoped: true,
+              isTraditional,
+            });
+            continue;
+          }
+          // Existing non-barrel local file that does not import Zustand -> skip cleanly
+          if (!/\bexport\b[\s\S]*\bfrom\s*["']/.test(targetSrc)) {
+            continue;
+          }
+        }
+      }
+
+      if (usesOtherStateLib) {
+        continue;
+      }
+
+      if (candidate.localName === "useStore") {
+        if (isStorePath) {
+          boundStoreHooks.set(candidate.localName, {
+            confirmedForUnscoped: true,
+            isTraditional: false,
+          });
+        }
+      } else {
+        boundStoreHooks.set(candidate.localName, {
+          confirmedForUnscoped: isStorePath || usesZustandPackage,
+          isTraditional: false,
+        });
+      }
+    }
+  }
+
+  // Pass 3: Collect locally declared bound stores (`const useX = create(...)`)
+  if (zustandCreateNames.size > 0 || zustandTraditionalCreateNames.size > 0) {
+    let bDepth = 0;
+    let pDepth = 0;
+    let brDepth = 0;
+    for (let i = 0; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      if (
+        bDepth === 0 &&
+        pDepth === 0 &&
+        brDepth === 0 &&
+        tok.type === "ident" &&
+        (tok.value === "const" || tok.value === "let" || tok.value === "var") &&
+        tokens[i + 1]?.type === "ident"
+      ) {
+        const varName = tokens[i + 1].value;
+        let j = i + 2;
+        let innerP = 0;
+        let innerB = 0;
+        let innerBr = 0;
+        while (j < tokens.length) {
+          const cur = tokens[j];
+          if (cur.type === "punct") {
+            if (cur.value === "(") innerP += 1;
+            else if (cur.value === ")") innerP = Math.max(0, innerP - 1);
+            else if (cur.value === "{") innerB += 1;
+            else if (cur.value === "}") innerB = Math.max(0, innerB - 1);
+            else if (cur.value === "[") innerBr += 1;
+            else if (cur.value === "]") innerBr = Math.max(0, innerBr - 1);
+            else if (cur.value === ";" && innerP === 0 && innerB === 0 && innerBr === 0) break;
+          } else if (
+            innerP === 0 &&
+            innerB === 0 &&
+            innerBr === 0 &&
+            cur.type === "other" &&
+            cur.value === "=" &&
+            tokens[j + 1]?.value !== ">"
+          ) {
+            const rhs = tokens[j + 1];
+            if (rhs?.type === "ident") {
+              if (zustandCreateNames.has(rhs.value)) {
+                boundStoreHooks.set(varName, { confirmedForUnscoped: true, isTraditional: false });
+              } else if (zustandTraditionalCreateNames.has(rhs.value)) {
+                boundStoreHooks.set(varName, { confirmedForUnscoped: true, isTraditional: true });
+              }
+            }
+            break;
+          }
+          j += 1;
+        }
+      }
+
+      if (tok.type === "punct") {
+        if (tok.value === "{") bDepth += 1;
+        else if (tok.value === "}") bDepth = Math.max(0, bDepth - 1);
+        else if (tok.value === "(") pDepth += 1;
+        else if (tok.value === ")") pDepth = Math.max(0, pDepth - 1);
+        else if (tok.value === "[") brDepth += 1;
+        else if (tok.value === "]") brDepth = Math.max(0, brDepth - 1);
+      }
+    }
+  }
+
+  if (
+    boundStoreHooks.size === 0 &&
+    zustandCreateNames.size === 0 &&
+    zustandUseStoreNames.size === 0 &&
+    zustandPersistNames.size === 0
+  ) {
+    return [];
+  }
+
+  const componentBraces =
+    zustandCreateNames.size > 0 ? findComponentBodyBraceIndices(tokens) : new Set();
+  const scopeStack = [];
+  const findings = [];
+
+  // Pass 4: Evaluate calls
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+
+    if (tok.type === "punct") {
+      if (tok.value === "{") {
+        scopeStack.push(componentBraces.has(i) ? "component" : "other");
+      } else if (tok.value === "}") {
+        scopeStack.pop();
+      }
+      continue;
+    }
+
+    if (tok.type !== "ident") continue;
+    if (
+      prev?.value === "." ||
+      (prev?.type === "ident" &&
+        (prev.value === "function" ||
+          prev.value === "import" ||
+          prev.value === "export" ||
+          prev.value === "typeof" ||
+          prev.value === "new"))
+    ) {
+      continue;
+    }
+
+    // 1. no-zustand-create-in-component (Tier 1: block)
+    if (zustandCreateNames.has(tok.value) && scopeStack.includes("component")) {
+      const openParen = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+      if (openParen !== -1) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-zustand-create-in-component",
+          lineIndex: tok.lineIdx,
+          message:
+            "Calling Zustand `create(...)` inside a React component creates a brand-new store on every render and loses state.",
+          remediation:
+            "Define the store at module scope, or initialize a vanilla `createStore` once via `useState(() => createStore(...))` inside a Context provider.",
+        });
+      }
+      continue;
+    }
+
+    // 2. no-zustand-persist-unfiltered (Tier 2: warn)
+    if (zustandPersistNames.has(tok.value)) {
+      const openParen = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+      const parsed = openParen !== -1 ? splitCallArgsTokens(tokens, openParen) : null;
+      if (parsed && parsed.args.length >= 2 && persistOptionsMissingPartialize(parsed.args[1])) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-zustand-persist-unfiltered",
+          lineIndex: tok.lineIdx,
+          message:
+            "`persist(...)` without `partialize` serializes the entire store state, risking persisting ephemeral UI flags or breaking rehydration.",
+          remediation:
+            "Add `partialize: (state) => ({ ... })` to persist only explicit serializable fields (never functions, transient UI flags, or auth secrets).",
+        });
+      }
+      continue;
+    }
+
+    // 3. Vanilla `useStore(store, selector, equalityFn?)` imported from `"zustand"`
+    if (zustandUseStoreNames.has(tok.value)) {
+      const openParen = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+      const parsed = openParen !== -1 ? splitCallArgsTokens(tokens, openParen) : null;
+      if (!parsed) continue;
+      if (parsed.args.length >= 3) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-zustand-v4-equality-arg",
+          lineIndex: tok.lineIdx,
+          message:
+            "Passing a custom equality function as the third argument to `useStore(store, selector, equalityFn)` was removed in Zustand v5.",
+          remediation:
+            'Wrap the selector with `useShallow` from `"zustand/react/shallow"`, or use `useStoreWithEqualityFn` from `"zustand/traditional"`.',
+        });
+      } else if (
+        parsed.args.length === 2 &&
+        isUnwrappedObjectOrArraySelector(parsed.args[1], zustandUseShallowNames)
+      ) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-zustand-unwrapped-object-selector",
+          lineIndex: tok.lineIdx,
+          message:
+            "Returning a fresh object or array literal from a Zustand selector without `useShallow` triggers infinite render loops in Zustand v5.",
+          remediation:
+            'Select atomic values separately, or wrap the selector with `useShallow` from `"zustand/react/shallow"`.',
+        });
+      }
+      continue;
+    }
+
+    // 4. Bound store hook calls (`useCartStore(...)`)
+    const hookInfo = boundStoreHooks.get(tok.value);
+    if (!hookInfo) continue;
+
+    const openParen = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+    const parsed = openParen !== -1 ? splitCallArgsTokens(tokens, openParen) : null;
+    if (!parsed) continue;
+
+    if (parsed.args.length === 0) {
+      if (!isTestFile && hookInfo.confirmedForUnscoped) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-unscoped-zustand-store",
+          lineIndex: tok.lineIdx,
+          message: `Calling \`${tok.value}()\` with no selector subscribes the component to every state change in the store.`,
+          remediation: `Pass an atomic selector (e.g., \`${tok.value}((s) => s.field)\`), wrap multi-field picks in \`useShallow\`, or call \`${tok.value}.getState()\` outside render.`,
+        });
+      }
+      continue;
+    }
+
+    if (parsed.args.length >= 2 && !hookInfo.isTraditional) {
+      const secondArg = parsed.args[1];
+      const secondIsShallow =
+        secondArg.length === 1 &&
+        secondArg[0].type === "ident" &&
+        (zustandShallowNames.has(secondArg[0].value) || secondArg[0].value === "shallow");
+
+      if (secondIsShallow || zustandShallowNames.size > 0 || hookInfo.confirmedForUnscoped) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-zustand-v4-equality-arg",
+          lineIndex: tok.lineIdx,
+          message:
+            "Passing a custom equality function as a second argument (`useStore(selector, shallow)`) was removed in Zustand v5.",
+          remediation:
+            'Wrap the selector with `useShallow` from `"zustand/react/shallow"`, or create the store with `createWithEqualityFn` from `"zustand/traditional"`.',
+        });
+      }
+      continue;
+    }
+
+    if (
+      parsed.args.length === 1 &&
+      isUnwrappedObjectOrArraySelector(parsed.args[0], zustandUseShallowNames)
+    ) {
+      findings.push({
+        severity: "block",
+        ruleId: "no-zustand-unwrapped-object-selector",
+        lineIndex: tok.lineIdx,
+        message:
+          "Returning a fresh object or array literal from a Zustand selector without `useShallow` triggers infinite render loops in Zustand v5.",
+        remediation:
+          'Select atomic values separately, or wrap the selector with `useShallow` from `"zustand/react/shallow"`.',
+      });
+    }
+  }
+
+  return findings;
+}
+
+/**
  * Evaluates a file's contents against tiered deterministic guardrails.
  * @param {string} filePath
  * @param {string} content
@@ -2135,6 +3125,13 @@ export function evaluatePostEdit(filePath, content) {
           ? 'Prefer native JS/TS, named imports from `"lodash-es"`, or subpath imports (e.g., `"lodash/debounce"`).'
           : `Import only the specific icons you render by name from \`"${hit.specifier}"\`.`;
       record("warn", "no-unshaken-library-import", "performance.md", hit.lineIndex, message, remediation);
+    }
+  }
+
+  // 20b. Zustand v5 static checks (Tier 1 blocks & Tier 2 warnings, zustand.md)
+  if (isJsTs) {
+    for (const hit of findZustandIssues(filePath, content, isTestFile)) {
+      record(hit.severity, hit.ruleId, "zustand.md", hit.lineIndex, hit.message, hit.remediation);
     }
   }
 

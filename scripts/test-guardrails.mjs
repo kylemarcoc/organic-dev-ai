@@ -460,6 +460,193 @@ test("post-edit-guard enforces Zod v4 Tier 1 blocks and Tier 2 warnings accurate
   assert.equal(nonZodRes.warnings.length, 0);
 });
 
+test("post-edit-guard enforces Zustand v5 Tier 1 blocks and Tier 2 warnings accurately", (t) => {
+  // Tier 1: v4 equality arg, unwrapped object/array selectors, and create() inside React components
+  const badConsumer = [
+    'import { shallow } from "zustand/shallow";',
+    'import { useCartStore } from "../store/cart.store";',
+    "export function CartSummary() {",
+    "  const oldShallow = useCartStore((s) => ({ items: s.items, total: s.total }), shallow);",
+    "  const objLoop = useCartStore((s) => ({ items: s.items, total: s.total }));",
+    "  const arrLoop = useCartStore((s) => [s.items, s.total]);",
+    "  const blockLoop = useCartStore((s) => {",
+    "    return { items: s.items };",
+    "  });",
+    "  return <div>{oldShallow.total + objLoop.total + arrLoop.length + blockLoop.items.length}</div>;",
+    "}",
+  ].join("\n");
+  const consumerBlockRes = evaluatePostEdit(
+    "src/features/cart/components/CartSummary.tsx",
+    badConsumer,
+  );
+  assert.deepEqual(
+    consumerBlockRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-zustand-v4-equality-arg", line: 4 },
+      { ruleId: "no-zustand-unwrapped-object-selector", line: 5 },
+      { ruleId: "no-zustand-unwrapped-object-selector", line: 6 },
+      { ruleId: "no-zustand-unwrapped-object-selector", line: 7 },
+    ],
+  );
+  assert.equal(consumerBlockRes.warnings.length, 0);
+
+  // Tier 1: create() inside a React component (both function declaration and arrow component)
+  const badCreateInComponent = [
+    'import { create } from "zustand";',
+    "export function CounterPanel() {",
+    "  const useLocalStore = create<{ count: number }>()((set) => ({ count: 0 }));",
+    "  const count = useLocalStore((s) => s.count);",
+    "  return <span>{count}</span>;",
+    "}",
+    "export const ArrowPanel = () => {",
+    "  const useInline = create(() => ({ open: false }));",
+    "  return <div>{String(useInline((s) => s.open))}</div>;",
+    "};",
+  ].join("\n");
+  const createBlockRes = evaluatePostEdit(
+    "src/features/counter/components/CounterPanel.tsx",
+    badCreateInComponent,
+  );
+  assert.deepEqual(
+    createBlockRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-zustand-create-in-component", line: 3 },
+      { ruleId: "no-zustand-create-in-component", line: 8 },
+    ],
+  );
+
+  // Tier 2: unscoped use*Store() and persist() missing partialize
+  const badWarningsStore = [
+    'import { create } from "zustand";',
+    'import { persist } from "zustand/middleware";',
+    "interface UiState { sidebarOpen: boolean; modalOpen: boolean; }",
+    "export const useUiStore = create<UiState>()(",
+    "  persist(",
+    "    () => ({ sidebarOpen: true, modalOpen: false }),",
+    '    { name: "ui-store" },',
+    "  ),",
+    ");",
+    "export function SidebarToggle() {",
+    "  const { sidebarOpen } = useUiStore();",
+    "  return <button type=\"button\">{String(sidebarOpen)}</button>;",
+    "}",
+  ].join("\n");
+  const warnRes = evaluatePostEdit("src/shared/store/ui.store.tsx", badWarningsStore);
+  assert.equal(warnRes.blocking.length, 0);
+  assert.deepEqual(
+    warnRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-zustand-persist-unfiltered", line: 5 },
+      { ruleId: "no-unscoped-zustand-store", line: 11 },
+    ],
+  );
+
+  // Valid Zustand v5 usage emits zero blocks and zero warnings
+  const validStore = [
+    'import { create } from "zustand";',
+    'import { persist } from "zustand/middleware";',
+    'import { useShallow } from "zustand/react/shallow";',
+    'import { createStore } from "zustand/vanilla";',
+    'import { useState } from "react";',
+    "interface CartState { items: string[]; total: number; draftModalOpen: boolean; }",
+    "export const useCartStore = create<CartState>()(",
+    "  persist(",
+    "    () => ({ items: [], total: 0, draftModalOpen: false }),",
+    "    {",
+    '      name: "cart-storage",',
+    "      version: 1,",
+    "      partialize: (state) => ({ items: state.items, total: state.total }),",
+    "    },",
+    "  ),",
+    ");",
+    "export function makeCartStore() {",
+    "  return create<CartState>()(() => ({ items: [], total: 0, draftModalOpen: false }));",
+    "}",
+    "export function CartView() {",
+    "  const [localStore] = useState(() => createStore<CartState>(() => ({ items: [], total: 0, draftModalOpen: false })));",
+    "  const total = useCartStore((s) => s.total);",
+    "  const summary = useCartStore(useShallow((s) => ({ items: s.items, total: s.total })));",
+    "  const handleLog = () => {",
+    "    return useCartStore.getState().items.length + localStore.getState().total;",
+    "  };",
+    "  return <button type=\"button\" onClick={handleLog}>{total + summary.items.length}</button>;",
+    "}",
+  ].join("\n");
+  const validRes = evaluatePostEdit("src/features/cart/store/cart.store.tsx", validStore);
+  assert.equal(validRes.blocking.length, 0);
+  assert.equal(validRes.warnings.length, 0);
+
+  // Vanilla useStore(store, selector) checks
+  const badVanillaUseStore = [
+    'import { useStore } from "zustand";',
+    'import { shallow } from "zustand/shallow";',
+    "export function Panel({ store }: { store: never }) {",
+    "  const a = useStore(store, (s) => ({ x: s }));",
+    "  const b = useStore(store, (s) => s, shallow);",
+    "  return <div>{String(a) + String(b)}</div>;",
+    "}",
+  ].join("\n");
+  const vanillaRes = evaluatePostEdit("src/features/panel/components/Panel.tsx", badVanillaUseStore);
+  assert.deepEqual(
+    vanillaRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-zustand-unwrapped-object-selector", line: 4 },
+      { ruleId: "no-zustand-v4-equality-arg", line: 5 },
+    ],
+  );
+
+  // Escape hatch works
+  const ignoredZustand = [
+    'import { useCartStore } from "../store/cart.store";',
+    "export function DebugCart() {",
+    "  // guardrail-ignore no-unscoped-zustand-store: intentional debug inspector",
+    "  const full = useCartStore();",
+    "  return <pre>{JSON.stringify(full)}</pre>;",
+    "}",
+  ].join("\n");
+  const ignoredRes = evaluatePostEdit("src/features/cart/components/DebugCart.tsx", ignoredZustand);
+  assert.equal(ignoredRes.blocking.length, 0);
+  assert.equal(ignoredRes.warnings.length, 0);
+
+  // Non-Zustand state libs (react-redux) and on-disk non-Zustand context hooks are unaffected
+  const reduxFile = [
+    'import { useStore } from "react-redux";',
+    "export function ReduxWidget() {",
+    "  const store = useStore();",
+    "  return <div>{String(Boolean(store))}</div>;",
+    "}",
+  ].join("\n");
+  const reduxRes = evaluatePostEdit("src/features/legacy/components/ReduxWidget.tsx", reduxFile);
+  assert.equal(reduxRes.blocking.length, 0);
+  assert.equal(reduxRes.warnings.length, 0);
+
+  const tmpDir = makeTempDir(t, "organic-zustand-disk-");
+  const storeDir = path.join(tmpDir, "src", "features", "theme", "store");
+  const compDir = path.join(tmpDir, "src", "features", "theme", "components");
+  fs.mkdirSync(storeDir, { recursive: true });
+  fs.mkdirSync(compDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(storeDir, "theme.store.ts"),
+    [
+      'import { createContext, useContext } from "react";',
+      'const ThemeContext = createContext({ dark: false });',
+      "export function useThemeStore() { return useContext(ThemeContext); }",
+    ].join("\n"),
+    "utf8",
+  );
+  const contextConsumerPath = path.join(compDir, "ThemeBadge.tsx");
+  const contextConsumer = [
+    'import { useThemeStore } from "../store/theme.store";',
+    "export function ThemeBadge() {",
+    "  const { dark } = useThemeStore();",
+    "  return <span>{String(dark)}</span>;",
+    "}",
+  ].join("\n");
+  const contextRes = evaluatePostEdit(contextConsumerPath, contextConsumer);
+  assert.equal(contextRes.blocking.length, 0);
+  assert.equal(contextRes.warnings.length, 0);
+});
+
 test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
   const tsWithWarnings = [
     "export function parse(input: any) {",
