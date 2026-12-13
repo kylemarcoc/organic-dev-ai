@@ -1,0 +1,20 @@
+# Drop-in Lefthook git hook configuration for React + Vite + TypeScript repos
+# Copy to `lefthook.yml` in your target project root and run `npx lefthook install`.
+
+pre-commit:
+  parallel: true
+  commands:
+    eslint:
+      glob: "*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}"
+      run: npx eslint --no-warn-ignored {staged_files}
+    typecheck:
+      glob: "*.{ts,tsx,mts,cts}"
+      run: npm run typecheck
+    format-check:
+      glob: "*.{ts,tsx,js,jsx,css,json,md,html}"
+      run: npx prettier --check {staged_files}
+
+pre-push:
+  commands:
+    tests:
+      run: npm test

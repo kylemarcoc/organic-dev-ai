@@ -1,0 +1,62 @@
+# Drop-in GitHub Actions CI workflow for React + Vite + TypeScript + Vitest/Playwright
+# Copy to `.github/workflows/ci.yml` in your target React repository.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Typecheck, Lint, Unit Tests & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit & component tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Audit high/critical production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      # Optional: dead-code & unused dependency check (install `knip` as a devDependency)
+      # - name: Dead code & unused exports check
+      #   run: npx knip
+
+  # Optional: enable once Playwright E2E tests are present
+  # e2e:
+  #   name: Playwright E2E
+  #   runs-on: ubuntu-latest
+  #   needs: verify
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-node@v4
+  #       with:
+  #         node-version: 22
+  #         cache: npm
+  #     - run: npm ci
+  #     - run: npx playwright install --with-deps chromium
+  #     - run: npm run test:e2e

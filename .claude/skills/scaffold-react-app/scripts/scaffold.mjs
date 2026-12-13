@@ -664,7 +664,7 @@ export const router = createBrowserRouter([
   {
     path: "/",
     element: (
-      <div className="min-h-screen bg-surface text-ink">
+      <div className="min-h-dvh bg-surface text-ink">
         <header className="border-b border-border bg-surface-subtle">
           <nav aria-label="Primary" className="mx-auto flex max-w-3xl items-center px-4 py-3">
             <span className="text-sm font-semibold">${appName}</span>
@@ -699,7 +699,7 @@ export function App() {
 
 export function App() {
   return (
-    <div className="min-h-screen bg-surface text-ink">
+    <div className="min-h-dvh bg-surface text-ink">
       <header className="border-b border-border bg-surface-subtle">
         <div className="mx-auto flex max-w-3xl items-center px-4 py-3">
           <span className="text-sm font-semibold">${appName}</span>

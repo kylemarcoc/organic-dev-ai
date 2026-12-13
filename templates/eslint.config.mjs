@@ -345,6 +345,10 @@ export default tseslint.config(
   // Configure elements for `app`, `features/*` (capture featureName), and `shared`, then forbid
   // cross-feature imports between distinct feature captures.
 
+  // Optional: Formatting compatibility with Prettier (`templates/prettierrc.json`)
+  // Install with: npm i -D prettier eslint-config-prettier
+  // Then import `eslintConfigPrettier from "eslint-config-prettier"` and append it last.
+
   // Test files: keep safety rules active while allowing ergonomic test assertions
   {
     files: [
