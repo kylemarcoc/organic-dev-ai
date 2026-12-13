@@ -1,0 +1,28 @@
+---
+paths:
+  - "**/*.test.*"
+  - "**/*.spec.*"
+  - "**/tests/**/*"
+  - "**/e2e/**/*"
+  - "vitest.config.*"
+  - "playwright.config.*"
+---
+
+# Testing (Vitest & Playwright)
+
+## Test Behavior, Not Implementation
+- Assert observable behavior and public contracts (rendered output, navigation, API effects, return values)—not private helpers, internal hook state, or Tailwind class lists.
+- Every bug fix should include a regression test that fails before the fix and passes after it.
+
+## Accessible Locators First
+- Prefer user-facing queries in order: `getByRole`, `getByLabel` / `getByLabelText`, `getByPlaceholder`, `getByText`.
+- Avoid brittle CSS/DOM structure selectors (`div > span:nth-child(2)`). Use `data-testid` only when no semantic locator exists.
+- Simulate real user interactions (`userEvent` in Vitest / Testing Library; Playwright locator actions like `.click()`, `.fill()`).
+
+## Determinism & Isolation
+- Tests must be independent and order-agnostic: reset mocks, storage, and DOM state between tests.
+- Never rely on live external networks or arbitrary sleeps (`setTimeout`, `waitForTimeout`). Use explicit request mocking (e.g., MSW / Playwright route interception), fake timers where needed, and Playwright's auto-waiting web-first assertions (`expect(locator).toBeVisible()`).
+
+## Right Test Layer
+- **Vitest (unit & component)**: Pure functions, validation schemas, custom hooks, and isolated interactive components.
+- **Playwright (E2E)**: Critical multi-step user journeys, real routing, form submissions, auth flows, and responsive/browser-specific regressions.

@@ -1,0 +1,16 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Dependencies & build output
+node_modules/
+dist/
+
+# Local environment & Claude Code personal overrides
+.env
+.env.*
+!.env.example
+CLAUDE.local.md
+.claude/settings.local.json
