@@ -98,7 +98,6 @@ test("pre-tool-guard blocks destructive git commands and .env shell access", () 
   const allowedCommands = [
     "git status",
     "git push origin main",
-    "git push --force-with-lease origin feature",
     "git branch -d merged-branch",
     'git commit -m "docs: explain why git reset --hard is blocked"',
     "git add .env.example",
@@ -2544,6 +2543,72 @@ test("post-edit-guard detects Stripe secret keys without flagging snake_case ide
       false,
       `unexpected secret block for: ${benign}`,
     );
+  }
+});
+
+test("pre-tool-guard closes destructive git gaps: lease pushes, remote deletes, whole-tree checkout, switch, stash, branch, restore", () => {
+  const bash = (command) => evaluatePreTool({ tool_name: "Bash", tool_input: { command } }).blocked;
+
+  const blockedCommands = [
+    "git push --force-with-lease origin feature",
+    "git push --force-with-lease=main:abc123 origin main",
+    "git push --force-if-includes --force-with-lease origin main",
+    "git push origin --delete feature",
+    "git push -d origin feature",
+    "git push origin :feature",
+    "git push --mirror backup",
+    "git push --prune origin",
+    "git checkout .",
+    "git checkout ./",
+    "git checkout :/",
+    'git checkout "*"',
+    "git checkout -f main",
+    "git checkout --force main",
+    "git switch --discard-changes main",
+    "git switch -f main",
+    "git switch --force main",
+    "git stash drop",
+    "git stash drop stash@{1}",
+    "git stash clear",
+    "git -C sub stash clear",
+    "git branch -Df old",
+    "git branch -d -f old",
+    "git branch --delete --force old",
+    "git branch -df old",
+    "git restore --staged --worktree src/App.tsx",
+    "git restore -SW src/App.tsx",
+    "git restore -W src/App.tsx",
+  ];
+  for (const command of blockedCommands) {
+    assert.equal(bash(command), true, `Expected command to be blocked: ${command}`);
+  }
+  assert.equal(evaluatePreTool({ tool_name: "PowerShell", tool_input: { command: "git stash drop" } }).blocked, true);
+
+  const allowedCommands = [
+    "git push -u origin feature",
+    "git push -n origin main",
+    "git push origin main:main",
+    "git push --tags",
+    "git checkout main",
+    "git checkout -b feature/new",
+    "git checkout -B feature/new origin/main",
+    "git switch main",
+    "git switch -c feature/new",
+    "git stash",
+    "git stash push -m wip",
+    "git stash pop",
+    "git stash list",
+    "git stash show -p stash@{0}",
+    "git branch -d merged",
+    "git branch --delete merged",
+    "git branch -f topic HEAD~1",
+    "git restore --staged src/App.tsx",
+    "git restore -S src/App.tsx",
+    "git restore --staged --source=HEAD~1 src/App.tsx",
+    'git commit -m "docs: git checkout . and git stash drop are blocked"',
+  ];
+  for (const command of allowedCommands) {
+    assert.equal(bash(command), false, `Expected command to be allowed: ${command}`);
   }
 });
 

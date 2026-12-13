@@ -5,7 +5,9 @@
  * Deterministically blocks high-risk operations before execution:
  * - Shell checks apply to both the `Bash` and `PowerShell` tools
  * - Reading, grepping, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
- * - Destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`, `--no-verify`)
+ * - Destructive git commands (`reset --hard`, `push --force`/`-f`/`--force-with-lease`/`+refspec`/`--delete`/`:refspec`/`--mirror`,
+ *   `checkout --`/`.`/`-f`, `switch --discard-changes`/`-f`, `restore`, `clean -f`, `branch -D`/`-d -f`,
+ *   `stash drop`/`clear`, `--no-verify`)
  * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`)
  * - Unapproved package publishing (`npm`/`pnpm`/`yarn`/`bun publish` without `--dry-run`) and catastrophic recursive deletes
  *
@@ -197,6 +199,23 @@ function stripLeadingEnvAssignments(segment) {
   return segment.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, "").trim();
 }
 
+/** Pathspecs that target the whole working tree (`git checkout .` discards every unstaged change). */
+const WHOLE_TREE_PATHSPECS = new Set([".", "./", ".\\", ":/", ":(top)", "*"]);
+
+/**
+ * Whether a token is a single-dash short-flag cluster containing `letter` (e.g. `-f`, `-fd`, `-Df`).
+ * @param {string} token
+ * @param {string} letter
+ */
+function hasShortFlag(token, letter) {
+  return /^-[a-zA-Z]+$/.test(token) && token.slice(1).includes(letter);
+}
+
+/** @param {string} token */
+function unquote(token) {
+  return token.replace(/^(["'])(.*)\1$/, "$2");
+}
+
 /**
  * Inspects a single normalized git command segment for destructive operations.
  * @param {string} segment
@@ -243,26 +262,64 @@ function checkGitSegment(segment) {
     rest.some(
       (t) =>
         t === "--force" ||
-        t === "-f" ||
-        /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t) ||
+        /^--force-with-lease(?:=|$)/.test(t) ||
+        t === "--force-if-includes" ||
+        hasShortFlag(t, "f") ||
         (!t.startsWith("-") && t.startsWith("+") && t.length > 1),
     )
   ) {
     reasons.push(
-      "[core-workflow.md] Blocked `git push --force` / `-f` / `+refspec`: force-pushing requires explicit user approval.",
-    );
-  }
-
-  if (subcommand === "checkout" && rest.includes("--")) {
-    reasons.push(
-      "[core-workflow.md] Blocked `git checkout --`: discarding working-tree changes requires explicit user approval.",
+      "[core-workflow.md] Blocked `git push --force` / `-f` / `--force-with-lease` / `+refspec`: rewriting remote history requires explicit user approval.",
     );
   }
 
   if (
+    subcommand === "push" &&
+    rest.some(
+      (t) =>
+        t === "--delete" ||
+        t === "--mirror" ||
+        t === "--prune" ||
+        hasShortFlag(t, "d") ||
+        (!t.startsWith("-") && t.startsWith(":") && t.length > 1),
+    )
+  ) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git push --delete` / `-d` / `:refspec` / `--mirror` / `--prune`: deleting remote refs requires explicit user approval.",
+    );
+  }
+
+  if (
+    subcommand === "checkout" &&
+    rest.some(
+      (t) => t === "--" || t === "--force" || hasShortFlag(t, "f") || WHOLE_TREE_PATHSPECS.has(unquote(t)),
+    )
+  ) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git checkout --` / `.` / `-f`: discarding working-tree changes requires explicit user approval.",
+    );
+  }
+
+  if (
+    subcommand === "switch" &&
+    rest.some((t) => t === "--discard-changes" || t === "--force" || hasShortFlag(t, "f"))
+  ) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git switch --discard-changes` / `-f`: discarding working-tree changes requires explicit user approval.",
+    );
+  }
+
+  if (subcommand === "stash" && ["drop", "clear"].includes(rest[0]?.toLowerCase())) {
+    reasons.push(
+      `[core-workflow.md] Blocked \`git stash ${rest[0].toLowerCase()}\`: permanently deleting stashed work requires explicit user approval.`,
+    );
+  }
+
+  // `restore` touches the worktree by default, or explicitly with `--worktree`/`-W` (even alongside `--staged`).
+  if (
     subcommand === "restore" &&
-    !rest.some((t) => t === "--staged" || t === "-S") &&
-    rest.some((t) => !t.startsWith("-") || t === "--worktree" || t === "-W")
+    (rest.some((t) => t === "--worktree" || hasShortFlag(t, "W")) ||
+      (!rest.some((t) => t === "--staged" || hasShortFlag(t, "S")) && rest.some((t) => !t.startsWith("-"))))
   ) {
     reasons.push(
       "[core-workflow.md] Blocked `git restore`: discarding working-tree changes requires explicit user approval.",
@@ -278,7 +335,12 @@ function checkGitSegment(segment) {
     );
   }
 
-  if (subcommand === "branch" && rest.some((t) => t === "-D")) {
+  if (
+    subcommand === "branch" &&
+    (rest.some((t) => hasShortFlag(t, "D")) ||
+      (rest.some((t) => t === "--delete" || hasShortFlag(t, "d")) &&
+        rest.some((t) => t === "--force" || hasShortFlag(t, "f"))))
+  ) {
     reasons.push(
       "[core-workflow.md] Blocked `git branch -D`: force-deleting a branch requires explicit user approval (use `-d` only when requested).",
     );
