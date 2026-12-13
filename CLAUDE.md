@@ -28,8 +28,8 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 
 | Skill File | Slash Command | Purpose |
 | --- | --- | --- |
-| `.claude/skills/scaffold-react-app/SKILL.md` | `/scaffold-react-app` | Scaffolds a feature-first React + Vite + TS + Tailwind v4 + TanStack Query v5 + Zod + Vitest/Playwright app with guardrails |
-| `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans, implements, wires, and tests a vertical-slice feature matching host repo conventions |
+| `.claude/skills/scaffold-react-app/SKILL.md` | `/scaffold-react-app` | User-only (`disable-model-invocation: true`) React + Vite + TS + Tailwind v4 + TanStack Query v5 + Zod scaffold backed by `scripts/scaffold.mjs` |
+| `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans, generates (`scripts/create-slice.mjs`), wires, and tests a vertical-slice feature matching host repo conventions |
 
 ## Deterministic Hooks
 

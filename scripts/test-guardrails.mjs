@@ -12,6 +12,8 @@ import {
   isAnalyzableFile,
 } from "../.claude/hooks/post-edit-typecheck-lint.mjs";
 import { evaluatePreTool, isBlockedEnvPath } from "../.claude/hooks/pre-tool-guard.mjs";
+import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
+import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
 import { validateRepository } from "./validate-rules.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1071,15 +1073,17 @@ test("validate-rules validates .claude/skills/*/SKILL.md metadata and index sync
     "utf8",
   );
 
-  // Skill with mismatched name, missing description, unknown key, and invalid directory name
+  // Skill with mismatched name, missing description, unknown key, invalid boolean, missing script, and invalid directory name
   fs.writeFileSync(
     path.join(dir, ".claude", "skills", "Bad_Skill", "SKILL.md"),
     [
       "---",
       "name: wrong-name",
       "unknown-key: true",
+      "disable-model-invocation: yes",
       "---",
       "# Bad Skill",
+      "Run `node .claude/skills/Bad_Skill/scripts/missing.mjs`",
       ...Array.from({ length: 14 }, (_, i) => `- step ${i}`),
     ].join("\n"),
     "utf8",
@@ -1091,9 +1095,126 @@ test("validate-rules validates .claude/skills/*/SKILL.md metadata and index sync
   assert.match(combined, /Skill directory name must be lowercase kebab-case/);
   assert.match(combined, /Missing required `SKILL\.md` file/);
   assert.match(combined, /Unsupported skill frontmatter key `unknown-key:`/);
+  assert.match(combined, /Skill `disable-model-invocation` must be `true` or `false`/);
+  assert.match(combined, /Referenced skill script does not exist/);
   assert.match(combined, /must match parent directory name/);
   assert.match(combined, /Missing required non-empty `description:` field/);
   assert.match(combined, /Reusable Skills index is missing `\.claude\/skills\/Bad_Skill\/SKILL\.md`/);
   assert.match(combined, /Reusable Skills index references missing file `\.claude\/skills\/ghost-skill\/SKILL\.md`/);
   assert.match(combined, /README\.md — Repository layout\/guide does not list skill `Bad_Skill`/);
+});
+
+// ============================================================================
+// Bundled Skill Generator Tests
+// ============================================================================
+
+test("scaffold-react-app script generates a guardrail-clean workspace (with and without router)", (t) => {
+  const baseDir = makeTempDir(t, "organic-scaffold-");
+  const plainDir = path.join(baseDir, "demo-app");
+
+  const plainRes = scaffoldReactApp({ targetDir: plainDir, kitRoot: REPO_ROOT });
+  assert.equal(plainRes.appName, "demo-app");
+  assert.equal(plainRes.copiedKit, true);
+  assert.ok(fs.existsSync(path.join(plainDir, ".claude", "settings.json")));
+  assert.ok(fs.existsSync(path.join(plainDir, "src", "features", "home", "components", "HomeView.tsx")));
+  assert.equal(fs.existsSync(path.join(plainDir, "src", "app", "router.tsx")), false);
+
+  const tsconfig = JSON.parse(fs.readFileSync(path.join(plainDir, "tsconfig.json"), "utf8"));
+  assert.equal(tsconfig.compilerOptions.strict, true);
+  assert.equal(tsconfig.compilerOptions.noEmit, true);
+  assert.deepEqual(tsconfig.compilerOptions.paths, { "@/*": ["./src/*"] });
+
+  const eslintContent = fs.readFileSync(path.join(plainDir, "eslint.config.mjs"), "utf8");
+  assert.match(eslintContent, /import pluginQuery from "@tanstack\/eslint-plugin-query";/);
+  assert.match(eslintContent, /^\s*\.\.\.pluginQuery\.configs\["flat\/recommended"\],/m);
+
+  // Every generated file must pass post-edit-guard with zero blocking findings and zero warnings
+  for (const relPath of plainRes.createdFiles) {
+    const absPath = path.join(plainDir, relPath);
+    const content = fs.readFileSync(absPath, "utf8");
+    const check = evaluatePostEdit(absPath, content);
+    assert.deepEqual(check.blocking, [], `Unexpected blocking findings in ${relPath}`);
+    assert.deepEqual(check.warnings, [], `Unexpected warnings in ${relPath}`);
+  }
+
+  // Refuses to overwrite non-empty directory
+  assert.throws(
+    () => scaffoldReactApp({ targetDir: plainDir, kitRoot: REPO_ROOT }),
+    /already exists and is not empty/,
+  );
+
+  // Router variant
+  const routerDir = path.join(baseDir, "routed-app");
+  const routerRes = scaffoldReactApp({
+    targetDir: routerDir,
+    starterFeature: "dashboard",
+    withRouter: true,
+    copyKit: false,
+    kitRoot: REPO_ROOT,
+  });
+  assert.equal(routerRes.copiedKit, false);
+  assert.ok(fs.existsSync(path.join(routerDir, "src", "app", "router.tsx")));
+  assert.ok(
+    fs.existsSync(path.join(routerDir, "src", "features", "dashboard", "components", "DashboardView.tsx")),
+  );
+  const routerPkg = JSON.parse(fs.readFileSync(path.join(routerDir, "package.json"), "utf8"));
+  assert.ok(routerPkg.dependencies["react-router"]);
+  for (const relPath of routerRes.createdFiles) {
+    const absPath = path.join(routerDir, relPath);
+    const check = evaluatePostEdit(absPath, fs.readFileSync(absPath, "utf8"));
+    assert.deepEqual(check.blocking, [], `Unexpected blocking findings in routed ${relPath}`);
+    assert.deepEqual(check.warnings, [], `Unexpected warnings in routed ${relPath}`);
+  }
+});
+
+test("add-feature create-slice script generates guardrail-clean vertical slices and rejects collisions", (t) => {
+  const dir = makeTempDir(t, "organic-slice-");
+
+  // Dry run writes nothing
+  const dry = createFeatureSlice({
+    featureName: "user-profile",
+    rootDir: dir,
+    dryRun: true,
+  });
+  assert.equal(dry.pascalName, "UserProfile");
+  assert.equal(dry.createdFiles.length, 5);
+  assert.equal(fs.existsSync(path.join(dir, "src")), false);
+
+  // Full slice with optional hooks & lib
+  const res = createFeatureSlice({
+    featureName: "user-profile",
+    rootDir: dir,
+    withHooks: true,
+    withLib: true,
+  });
+  assert.equal(res.createdFiles.length, 7);
+  for (const relPath of res.createdFiles) {
+    const absPath = path.join(dir, relPath);
+    assert.ok(fs.existsSync(absPath), `Expected generated file ${relPath}`);
+    const check = evaluatePostEdit(absPath, fs.readFileSync(absPath, "utf8"));
+    assert.deepEqual(check.blocking, [], `Unexpected blocking findings in ${relPath}`);
+    assert.deepEqual(check.warnings, [], `Unexpected warnings in ${relPath}`);
+  }
+
+  // Rejects existing slice and invalid names
+  assert.throws(
+    () => createFeatureSlice({ featureName: "user-profile", rootDir: dir }),
+    /already exists/,
+  );
+  assert.throws(
+    () => createFeatureSlice({ featureName: "UserProfile", rootDir: dir }),
+    /expected lowercase kebab-case/,
+  );
+});
+
+test("bundled skill generator scripts themselves pass post-edit-guard cleanly", () => {
+  const scripts = [
+    path.join(REPO_ROOT, ".claude", "skills", "scaffold-react-app", "scripts", "scaffold.mjs"),
+    path.join(REPO_ROOT, ".claude", "skills", "add-feature", "scripts", "create-slice.mjs"),
+  ];
+  for (const scriptPath of scripts) {
+    const check = evaluatePostEdit(scriptPath, fs.readFileSync(scriptPath, "utf8"));
+    assert.deepEqual(check.blocking, [], `Blocking finding in ${scriptPath}`);
+    assert.deepEqual(check.warnings, [], `Warning in ${scriptPath}`);
+  }
 });

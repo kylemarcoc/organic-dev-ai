@@ -414,6 +414,15 @@ function validateSkillFrontmatter(relPath, dirName, lines, errors) {
       `${relPath} — Skill \`description\` exceeds ${SKILL_DESC_MAX_LEN} characters (${descVal.length}).`,
     );
   }
+
+  for (const boolKey of ["disable-model-invocation", "user-invocable"]) {
+    if (fields.has(boolKey)) {
+      const val = fields.get(boolKey);
+      if (val !== "true" && val !== "false") {
+        errors.push(`${relPath} — Skill \`${boolKey}\` must be \`true\` or \`false\` (got \`${val}\`).`);
+      }
+    }
+  }
 }
 
 /**
@@ -468,6 +477,18 @@ function validateSkills(rootDir, claudeContent, readmeContent, errors) {
       }
 
       validateSkillFrontmatter(relPath, dirName, lines, errors);
+
+      const scriptRefs = new Set(
+        [...content.matchAll(/\.claude\/skills\/([A-Za-z0-9._-]+)\/scripts\/([A-Za-z0-9._-]+)/g)].map(
+          (m) => `.claude/skills/${m[1]}/scripts/${m[2]}`,
+        ),
+      );
+      for (const scriptRel of scriptRefs) {
+        const scriptAbs = path.join(rootDir, scriptRel);
+        if (!fs.existsSync(scriptAbs)) {
+          errors.push(`${relPath} — Referenced skill script does not exist: \`${scriptRel}\`.`);
+        }
+      }
 
       if (readmeContent && !readmeContent.includes(dirName)) {
         errors.push(`README.md — Repository layout/guide does not list skill \`${dirName}\`.`);

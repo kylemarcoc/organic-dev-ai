@@ -27,8 +27,12 @@ organic-dev-ai/
 │   │   ├── security.md                      # Scoped to app code, HTML, config, deps, env
 │   │   └── testing.md                       # Scoped to Vitest & Playwright test files
 │   └── skills/
-│       ├── scaffold-react-app/SKILL.md      # /scaffold-react-app greenfield React + Vite setup workflow
-│       └── add-feature/SKILL.md             # /add-feature vertical-slice feature implementation workflow
+│       ├── scaffold-react-app/
+│       │   ├── SKILL.md                     # /scaffold-react-app user-only greenfield setup workflow
+│       │   └── scripts/scaffold.mjs         # Deterministic zero-dep React + Vite project generator
+│       └── add-feature/
+│           ├── SKILL.md                     # /add-feature vertical-slice feature workflow
+│           └── scripts/create-slice.mjs     # Deterministic vertical-slice file generator
 ├── templates/
 │   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y, layer boundaries)
 │   └── tsconfig.strict.json                 # Strict TypeScript compiler baseline for Vite + React
@@ -66,10 +70,10 @@ Markdown rules guide engineering judgment, while hooks enforce mechanical invari
 
 ## Reusable Skills
 
-Project-local workflows live in `.claude/skills/<name>/SKILL.md` and can be triggered naturally or via slash commands:
+Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim prose steps with deterministic zero-dependency Node generator scripts (`scripts/*.mjs`):
 
-- **`/scaffold-react-app [app-name] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`) — Scaffolds a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Vitest/Playwright app wired with `organic-dev-ai` guardrails and strict ESLint/TS configs.
-- **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, plans a cohesive vertical-slice feature (schemas, `queryOptions` factories, mutations, accessible UI, Vitest + Playwright tests), wires it with minimal diffs, and runs verification gates.
+- **`/scaffold-react-app <app-name> [--starter <feature>] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow that runs `scripts/scaffold.mjs` to deterministically generate a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Vitest/Playwright app wired with `organic-dev-ai` guardrails.
+- **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, stamps vertical-slice boilerplate via `scripts/create-slice.mjs`, implements and wires domain logic/tests against `.claude/rules/*.md`, and runs verification gates.
 
 ## Adopting Into a Project
 
