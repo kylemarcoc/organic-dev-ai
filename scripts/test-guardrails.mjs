@@ -2765,6 +2765,87 @@ test("pre-tool-guard unwraps prefixed, nested, substituted, and heredoc shell co
   assert.match(deepResult.reasons.join("\n"), /nested more than/);
 });
 
+test("stop-verify reuses the previous tsc result when nothing changed and re-runs once anything does", (t) => {
+  const repoDir = makeTempDir(t, "organic-stop-cache-");
+  const cacheDir = makeTempDir(t, "organic-stop-cache-dir-");
+  const srcDir = path.join(repoDir, "src");
+  const tscBinDir = path.join(repoDir, "node_modules", "typescript", "bin");
+  const counterFile = path.join(repoDir, "tsc-runs.log");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(tscBinDir, { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+  fs.writeFileSync(
+    path.join(tscBinDir, "tsc"),
+    `
+    require("node:fs").appendFileSync(process.env.MOCK_TSC_COUNTER, "run\\n");
+    if (process.env.MOCK_STOP_TSC === "fail") {
+      console.log("src/Consumer.tsx(8,3): error TS2322: Type 'string' is not assignable to type 'number'.");
+      process.exit(2);
+    }
+    process.exit(0);
+  `,
+    "utf8",
+  );
+
+  const tsFile = path.join(srcDir, "types.ts");
+  fs.writeFileSync(tsFile, "export type Id = string;\n", "utf8");
+  const tscRuns = () => (fs.existsSync(counterFile) ? fs.readFileSync(counterFile, "utf8").split("\n").filter(Boolean).length : 0);
+  const stop = (envOverrides = {}, extra = {}) =>
+    evaluateStopVerification(repoDir, {
+      changedFiles: [tsFile],
+      tscCacheDir: cacheDir,
+      env: { ...process.env, GUARDRAIL_SKIP_LINT: "1", MOCK_TSC_COUNTER: counterFile, ...envOverrides },
+      ...extra,
+    });
+
+  // 1. First Stop runs tsc and records the failure
+  const first = stop({ MOCK_STOP_TSC: "fail" });
+  assert.equal(first.blocked, true);
+  assert.equal(first.typecheckRuns, 1);
+  assert.equal(tscRuns(), 1);
+
+  // 2. Nothing changed: tsc is skipped and the cached failure is replayed (mock would now pass)
+  const unchanged = stop({ MOCK_STOP_TSC: "pass" });
+  assert.equal(unchanged.typecheckRuns, 0);
+  assert.equal(unchanged.typecheckCacheHits, 1);
+  assert.equal(unchanged.blocked, true);
+  assert.ok(unchanged.issues.some((i) => i.includes("TS2322")));
+  assert.equal(tscRuns(), 1);
+
+  // 3. The file changes: tsc re-runs and the new (passing) result replaces the cached failure
+  fs.writeFileSync(tsFile, "export type Id = number;\n", "utf8");
+  const future = new Date(Date.now() + 5_000);
+  fs.utimesSync(tsFile, future, future);
+  const edited = stop({ MOCK_STOP_TSC: "pass" });
+  assert.equal(edited.typecheckRuns, 1);
+  assert.equal(edited.blocked, false);
+  assert.equal(tscRuns(), 2);
+
+  // 4. Unchanged again: cached pass, no tsc run
+  const cachedPass = stop({ MOCK_STOP_TSC: "fail" });
+  assert.equal(cachedPass.typecheckRuns, 0);
+  assert.equal(cachedPass.blocked, false);
+  assert.equal(tscRuns(), 2);
+
+  // 5. A newly deleted file invalidates the cache
+  const afterDelete = stop({ MOCK_STOP_TSC: "pass" }, { deletedFiles: [path.join(srcDir, "Removed.ts")] });
+  assert.equal(afterDelete.typecheckRuns, 1);
+  assert.equal(tscRuns(), 3);
+
+  // 6. GUARDRAIL_NO_TSC_CACHE=1 forces a re-run; omitting tscCacheDir never caches
+  assert.equal(stop({ MOCK_STOP_TSC: "pass", GUARDRAIL_NO_TSC_CACHE: "1" }).typecheckRuns, 1);
+  const uncached = evaluateStopVerification(repoDir, {
+    changedFiles: [tsFile],
+    env: { ...process.env, GUARDRAIL_SKIP_LINT: "1", MOCK_TSC_COUNTER: counterFile, MOCK_STOP_TSC: "pass" },
+  });
+  assert.equal(uncached.typecheckRuns, 1);
+  assert.equal(tscRuns(), 5);
+
+  // The cache lives outside the project tree
+  assert.equal(fs.readdirSync(cacheDir).length, 1);
+  assert.deepEqual(fs.readdirSync(repoDir).sort(), ["node_modules", "src", "tsc-runs.log", "tsconfig.json"]);
+});
+
 test("every hook entry point catches main() rejections instead of crashing with an unhandled rejection", () => {
   for (const hookPath of [SESSION_HOOK_PATH, PRE_HOOK_PATH, POST_HOOK_PATH, STATIC_HOOK_PATH, STOP_HOOK_PATH]) {
     const source = fs.readFileSync(hookPath, "utf8");
