@@ -24,6 +24,7 @@ paths:
 ## Immutability & Module Hygiene
 - Default to `const` and pure transformations; never mutate function parameters or shared state in place.
 - Prefer direct named imports over broad barrel re-exports (`index.ts`) that hinder tree-shaking and create circular dependencies.
+- Avoid circular runtime module dependencies; extract shared code into a lower-level module (`lib/` or `src/shared/`) or use `import type` for mutual type references.
 - Never import or call deprecated APIs, packages, or legacy internal modules; replace `@deprecated` symbols with their current equivalents and enforce bans via `@typescript-eslint/no-deprecated` and `no-restricted-imports`.
 
 ## Async & Error Handling
