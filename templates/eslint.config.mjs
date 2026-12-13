@@ -5,7 +5,7 @@
  * - TypeScript strictness, `import type`, no floating promises, no `any`, no `!` assertions, no deprecated imports
  * - Feature-based architecture unidirectional layer boundaries (`shared -> features -> app`)
  * - React Rules of Hooks & `exhaustive-deps`
- * - Optional React 19 AST rules (`@eslint-react/eslint-plugin`) & TanStack Query (`@tanstack/eslint-plugin-query`)
+ * - Recommended React 19 AST rules (`@eslint-react/eslint-plugin`), TanStack Query (`@tanstack/eslint-plugin-query`), and test-quality plugins (`eslint-plugin-testing-library`, `eslint-plugin-playwright`)
  * - JSX Accessibility (`jsx-a11y`) baseline
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`) & client env/logging hygiene (`no-console`, `process.env` in `src/`)
  * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`)
@@ -323,17 +323,22 @@ export default tseslint.config(
     },
   },
 
-  // Optional: React 19 AST rules (.claude/rules/react-vite.md)
-  // Catches nested component definitions, array-index keys, leaked numeric `&&` renders,
+  // Recommended: React 19 AST rules (.claude/rules/react-vite.md)
+  // Deterministically catches nested component definitions, array-index keys, leaked numeric `&&` renders,
   // unstable Context values, missing `<button type>`, and deprecated React 19 APIs (`forwardRef`, `ReactDOM.render`).
   // Install with: npm i -D @eslint-react/eslint-plugin
   // Then import `eslintReact from "@eslint-react/eslint-plugin"` and uncomment:
   // eslintReact.configs["recommended-typescript"],
 
-  // Optional: TanStack Query ESLint rules (.claude/rules/tanstack-query.md)
+  // Recommended: TanStack Query ESLint rules (.claude/rules/tanstack-query.md)
   // Install with: npm i -D @tanstack/eslint-plugin-query
   // Then import `pluginQuery from "@tanstack/eslint-plugin-query"` and uncomment:
   // ...pluginQuery.configs["flat/recommended"],
+
+  // Optional: Testing Library & Playwright AST rules (.claude/rules/testing.md)
+  // Catches `container.querySelector`, `fireEvent` over `userEvent`, missing `await` on `findBy*`, and `.only`/flaky waits.
+  // Install with: npm i -D eslint-plugin-testing-library eslint-plugin-playwright
+  // Then import `testingLibrary` / `playwright` and enable their flat recommended configs scoped to unit / e2e tests.
 
   // Optional: Strict cross-feature isolation (`features/<A>` -> `features/<B>`) via eslint-plugin-boundaries
   // Install with: npm i -D eslint-plugin-boundaries

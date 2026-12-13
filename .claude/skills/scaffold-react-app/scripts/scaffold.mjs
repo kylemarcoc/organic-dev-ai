@@ -133,6 +133,7 @@ function buildPackageJson(appName, withRouter) {
       dependencies: sortedDeps,
       devDependencies: {
         "@eslint/js": "^9.25.0",
+        "@eslint-react/eslint-plugin": "^1.50.0",
         "@playwright/test": "^1.52.0",
         "@tailwindcss/vite": "^4.1.0",
         "@tanstack/eslint-plugin-query": "^5.74.0",
@@ -174,10 +175,12 @@ function buildTsconfig(kitRoot) {
       resolveJsonModule: true,
       isolatedModules: true,
       verbatimModuleSyntax: true,
+      erasableSyntaxOnly: true,
       noEmit: true,
       strict: true,
       noUncheckedIndexedAccess: true,
       noImplicitOverride: true,
+      noImplicitReturns: true,
       noFallthroughCasesInSwitch: true,
       noUnusedLocals: true,
       noUnusedParameters: true,
@@ -216,7 +219,11 @@ function buildEslintConfig(kitRoot) {
     let content = fs.readFileSync(templatePath, "utf8");
     content = content.replace(
       'import js from "@eslint/js";',
-      'import js from "@eslint/js";\nimport pluginQuery from "@tanstack/eslint-plugin-query";',
+      'import js from "@eslint/js";\nimport eslintReact from "@eslint-react/eslint-plugin";\nimport pluginQuery from "@tanstack/eslint-plugin-query";',
+    );
+    content = content.replace(
+      '  // eslintReact.configs["recommended-typescript"],',
+      '  eslintReact.configs["recommended-typescript"],',
     );
     content = content.replace(
       '  // ...pluginQuery.configs["flat/recommended"],',
