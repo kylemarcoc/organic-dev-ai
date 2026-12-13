@@ -521,7 +521,7 @@ test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
   );
 });
 
-test("post-edit-guard warns on feature-based architecture boundary violations only in feature/shared layers", () => {
+test("post-edit-guard blocks feature-based architecture layer and cross-feature violations only in feature/shared layers", () => {
   const sharedViolations = [
     'import { useAuth } from "@/features/auth/hooks/useAuth";',
     'import { router } from "../../app/router";',
@@ -532,9 +532,9 @@ test("post-edit-guard warns on feature-based architecture boundary violations on
     'export const note = "copied from \'@/features/billing/api\'";',
   ].join("\n");
   const sharedRes = evaluatePostEdit("src/shared/api/client.ts", sharedViolations);
-  assert.equal(sharedRes.blocking.length, 0);
+  assert.equal(sharedRes.warnings.length, 0);
   assert.deepEqual(
-    sharedRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    sharedRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
     [
       { ruleId: "no-upward-layer-import", line: 1 },
       { ruleId: "no-upward-layer-import", line: 2 },
@@ -557,9 +557,9 @@ test("post-edit-guard warns on feature-based architecture boundary violations on
     "apps/web/src/features/auth/components/Login.tsx",
     featureViolations,
   );
-  assert.equal(featureRes.blocking.length, 0);
+  assert.equal(featureRes.warnings.length, 0);
   assert.deepEqual(
-    featureRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    featureRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
     [
       { ruleId: "no-cross-feature-import", line: 1 },
       { ruleId: "no-cross-feature-import", line: 2 },
@@ -574,10 +574,12 @@ test("post-edit-guard warns on feature-based architecture boundary violations on
     "// guardrail-ignore no-cross-feature-import: temporary migration adapter",
     'import { usePlan } from "@/features/billing/api/billing.queries";',
   ].join("\n");
-  assert.equal(
-    evaluatePostEdit("src/features/auth/components/Login.tsx", ignoredCrossFeature).warnings.length,
-    0,
+  const ignoredRes = evaluatePostEdit(
+    "src/features/auth/components/Login.tsx",
+    ignoredCrossFeature,
   );
+  assert.equal(ignoredRes.blocking.length, 0);
+  assert.equal(ignoredRes.warnings.length, 0);
 
   // Dormant in src/app/, colocated test files, and brownfield non-feature repos
   const appComposition = [
@@ -585,16 +587,16 @@ test("post-edit-guard warns on feature-based architecture boundary violations on
     'import { BillingPage } from "@/features/billing/components/BillingPage";',
     'import { http } from "@/shared/api/http";',
   ].join("\n");
-  assert.equal(evaluatePostEdit("src/app/router.tsx", appComposition).warnings.length, 0);
+  assert.equal(evaluatePostEdit("src/app/router.tsx", appComposition).blocking.length, 0);
   assert.equal(
-    evaluatePostEdit("src/features/auth/Login.test.tsx", featureViolations).warnings.length,
+    evaluatePostEdit("src/features/auth/Login.test.tsx", featureViolations).blocking.length,
     0,
   );
-  assert.equal(evaluatePostEdit("src/components/Navbar.tsx", appComposition).warnings.length, 0);
+  assert.equal(evaluatePostEdit("src/components/Navbar.tsx", appComposition).blocking.length, 0);
 });
 
-test("post-edit-guard warns on intra-slice UI imports, React in pure modules, wildcard barrels, and raw fetch in feature components", () => {
-  // 1. api/ and lib/ importing components/
+test("post-edit-guard blocks intra-slice UI imports and warns on React in pure modules, wildcard barrels, and raw fetch in feature components", () => {
+  // 1. api/ and lib/ importing components/ (Tier 1: block)
   const apiUiImport = [
     'import { LoginForm } from "../components/LoginForm";',
     'import { Badge } from "@/features/auth/components/Badge";',
@@ -602,9 +604,9 @@ test("post-edit-guard warns on intra-slice UI imports, React in pure modules, wi
     'import { http } from "@/shared/api/http";',
   ].join("\n");
   const apiRes = evaluatePostEdit("src/features/auth/api/auth.queries.ts", apiUiImport);
-  assert.equal(apiRes.blocking.length, 0);
+  assert.equal(apiRes.warnings.length, 0);
   assert.deepEqual(
-    apiRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    apiRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
     [
       { ruleId: "no-ui-import-in-data-layer", line: 1 },
       { ruleId: "no-ui-import-in-data-layer", line: 2 },

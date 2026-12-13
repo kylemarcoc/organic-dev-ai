@@ -918,9 +918,9 @@ export function evaluatePostEdit(filePath, content) {
             (target.layer === "features" || target.layer === "app")) ||
           (featureLayer.layer === "features" && target.layer === "app")
         ) {
-          // 13. no-upward-layer-import
+          // 13. no-upward-layer-import (Tier 1: block)
           record(
-            "warn",
+            "block",
             "no-upward-layer-import",
             "architecture.md",
             i,
@@ -934,9 +934,9 @@ export function evaluatePostEdit(filePath, content) {
           target.featureName &&
           target.featureName !== featureLayer.featureName
         ) {
-          // 14. no-cross-feature-import
+          // 14. no-cross-feature-import (Tier 1: block)
           record(
-            "warn",
+            "block",
             "no-cross-feature-import",
             "architecture.md",
             i,
@@ -951,9 +951,9 @@ export function evaluatePostEdit(filePath, content) {
           target.featureName === featureLayer.featureName &&
           target.subLayer === "components"
         ) {
-          // 15. no-ui-import-in-data-layer
+          // 15. no-ui-import-in-data-layer (Tier 1: block)
           record(
-            "warn",
+            "block",
             "no-ui-import-in-data-layer",
             "architecture.md",
             i,
