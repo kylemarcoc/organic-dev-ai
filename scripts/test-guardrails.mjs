@@ -2765,6 +2765,18 @@ test("pre-tool-guard unwraps prefixed, nested, substituted, and heredoc shell co
   assert.match(deepResult.reasons.join("\n"), /nested more than/);
 });
 
+test("every hook entry point catches main() rejections instead of crashing with an unhandled rejection", () => {
+  for (const hookPath of [SESSION_HOOK_PATH, PRE_HOOK_PATH, POST_HOOK_PATH, STATIC_HOOK_PATH, STOP_HOOK_PATH]) {
+    const source = fs.readFileSync(hookPath, "utf8");
+    assert.match(
+      source,
+      /if \(isDirectExecution\(\)\) \{\s*main\(\)\.catch\(/,
+      `${path.basename(hookPath)} must invoke main() with a .catch handler`,
+    );
+    assert.doesNotMatch(source, /^\s*main\(\);\s*$/m, `${path.basename(hookPath)} has a bare main() call`);
+  }
+});
+
 test("pre-tool-guard applies shell checks to the PowerShell tool and settings wire PowerShell + permissions.deny", () => {
   const ps = (command) => evaluatePreTool({ tool_name: "PowerShell", tool_input: { command } }).blocked;
 

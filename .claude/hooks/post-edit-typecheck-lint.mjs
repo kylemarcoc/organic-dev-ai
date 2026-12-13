@@ -671,5 +671,5 @@ async function main() {
 }
 
 if (isDirectExecution()) {
-  main();
+  main().catch(() => process.exit(0));
 }
