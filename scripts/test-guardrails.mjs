@@ -379,6 +379,125 @@ test("post-edit-guard warns on feature-based architecture boundary violations on
   assert.equal(evaluatePostEdit("src/components/Navbar.tsx", appComposition).warnings.length, 0);
 });
 
+test("post-edit-guard warns on intra-slice UI imports, React in pure modules, wildcard barrels, and raw fetch in feature components", () => {
+  // 1. api/ and lib/ importing components/
+  const apiUiImport = [
+    'import { LoginForm } from "../components/LoginForm";',
+    'import { Badge } from "@/features/auth/components/Badge";',
+    'import { authSchema } from "./auth.schemas";',
+    'import { http } from "@/shared/api/http";',
+  ].join("\n");
+  const apiRes = evaluatePostEdit("src/features/auth/api/auth.queries.ts", apiUiImport);
+  assert.equal(apiRes.blocking.length, 0);
+  assert.deepEqual(
+    apiRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-ui-import-in-data-layer", line: 1 },
+      { ruleId: "no-ui-import-in-data-layer", line: 2 },
+    ],
+  );
+
+  // 2. React imported in pure modules (features/*/lib, shared/lib, *.schemas.ts)
+  const pureReactImport = [
+    'import { useState } from "react";',
+    'import { createPortal } from "react-dom";',
+    'import { z } from "zod";',
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/features/billing/lib/prorate.ts", pureReactImport).warnings.map(
+      (f) => f.ruleId,
+    ),
+    ["no-react-in-pure-module", "no-react-in-pure-module"],
+  );
+  assert.deepEqual(
+    evaluatePostEdit("src/shared/lib/formatDate.ts", 'import React from "react/jsx-runtime";')
+      .warnings.map((f) => f.ruleId),
+    ["no-react-in-pure-module"],
+  );
+  assert.deepEqual(
+    evaluatePostEdit("src/features/billing/api/billing.schemas.ts", 'import { useMemo } from "react";')
+      .warnings.map((f) => f.ruleId),
+    ["no-react-in-pure-module"],
+  );
+  // React is allowed in components/ and hooks/
+  assert.equal(
+    evaluatePostEdit("src/features/billing/hooks/usePlan.ts", 'import { useMemo } from "react";')
+      .warnings.length,
+    0,
+  );
+  assert.equal(
+    evaluatePostEdit(
+      "src/features/billing/components/PlanCard.tsx",
+      'import { useState } from "react";',
+    ).warnings.length,
+    0,
+  );
+
+  // 3. Wildcard barrel re-export in index.ts under features/ or shared/
+  const barrelContent = [
+    'export * from "./components/LoginForm";',
+    'export { authSchema } from "./api/auth.schemas";',
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/features/auth/index.ts", barrelContent).warnings.map((f) => ({
+      ruleId: f.ruleId,
+      line: f.line,
+    })),
+    [{ ruleId: "no-barrel-reexport", line: 1 }],
+  );
+  // Non-index files and non-feature files are unaffected
+  assert.equal(
+    evaluatePostEdit("src/features/auth/api/reexport.ts", 'export * from "./auth.schemas";')
+      .warnings.length,
+    0,
+  );
+
+  // 4. Raw fetch() in feature components (but not refetch(), client.fetch(), or api/ modules)
+  const componentWithFetch = [
+    "export function PlanList({ refetch }: { refetch: () => void }) {",
+    '  const load = () => fetch("/api/plans");',
+    '  const loadGlobal = () => window.fetch("/api/plans");',
+    "  refetch();",
+    "  return null;",
+    "}",
+  ].join("\n");
+  const compRes = evaluatePostEdit(
+    "src/features/billing/components/PlanList.tsx",
+    componentWithFetch,
+  );
+  assert.deepEqual(
+    compRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-fetch-in-feature-component", line: 2 },
+      { ruleId: "no-fetch-in-feature-component", line: 3 },
+    ],
+  );
+  assert.equal(
+    evaluatePostEdit("src/features/billing/api/billing.queries.ts", 'fetch("/api/plans");')
+      .warnings.length,
+    0,
+  );
+  assert.equal(
+    evaluatePostEdit("src/shared/api/http.ts", 'fetch("/api/plans");').warnings.length,
+    0,
+  );
+
+  // Escape hatch & test skip still honored
+  const ignoredFetch = [
+    "// guardrail-ignore no-fetch-in-feature-component: intentional download blob stream",
+    'fetch("/api/export");',
+  ].join("\n");
+  assert.equal(
+    evaluatePostEdit("src/features/billing/components/ExportBtn.tsx", ignoredFetch).warnings.length,
+    0,
+  );
+  assert.equal(
+    evaluatePostEdit("src/features/billing/components/PlanList.test.tsx", componentWithFetch)
+      .warnings.length,
+    0,
+  );
+});
+
 test("post-edit-guard honors guardrail-ignore only when a reason is provided and skips hook files", () => {
   const withReason = [
     "// guardrail-ignore no-unsafe-dom-sink: sanitized upstream via DOMPurify",
@@ -591,7 +710,10 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
   const eslintContent = fs.readFileSync(eslintTemplate, "utf8");
   assert.match(eslintContent, /\*\*\/\*\.\{js,jsx,ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/shared\/\*\*\/\*\.\{ts,tsx\}/);
+  assert.match(eslintContent, /\*\*\/src\/shared\/lib\/\*\*\/\*\.\{ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/features\/\*\*\/\*\.\{ts,tsx\}/);
+  assert.match(eslintContent, /\*\*\/src\/features\/\*\/api\/\*\*\/\*\.\{ts,tsx\}/);
+  assert.match(eslintContent, /\*\*\/src\/features\/\*\/lib\/\*\*\/\*\.\{ts,tsx\}/);
 
   const tsconfigTemplate = path.join(REPO_ROOT, "templates", "tsconfig.strict.json");
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigTemplate, "utf8"));

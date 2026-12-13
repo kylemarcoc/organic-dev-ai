@@ -39,25 +39,73 @@ const restrictedImports = {
   ],
 };
 
-const withRestrictedPatterns = (extraPatterns) => ({
-  paths: restrictedImports.paths,
-  patterns: [...restrictedImports.patterns, ...extraPatterns],
+const mergeRestrictedImports = (base, extra) => ({
+  paths: [...base.paths, ...(extra.paths ?? [])],
+  patterns: [...base.patterns, ...(extra.patterns ?? [])],
 });
 
-const sharedLayerRestrictedImports = withRestrictedPatterns([
-  {
-    group: ["@/features", "@/features/*", "@/app", "@/app/*", "**/features/*", "**/app/*"],
-    message:
-      "Unidirectional architecture: `src/shared/` must not import from `src/features/` or `src/app/`.",
-  },
-]);
+const pureModuleReactBan = {
+  paths: [
+    {
+      name: "react",
+      message: "Pure `lib/` helpers and `*.schemas.*` files must not import React.",
+    },
+    {
+      name: "react-dom",
+      message: "Pure `lib/` helpers and `*.schemas.*` files must not import react-dom.",
+    },
+  ],
+  patterns: [
+    {
+      group: ["react/*", "react-dom/*"],
+      message: "Pure `lib/` helpers and `*.schemas.*` files must not import React internals.",
+    },
+  ],
+};
 
-const featuresLayerRestrictedImports = withRestrictedPatterns([
-  {
-    group: ["@/app", "@/app/*", "**/app/*"],
-    message: "Unidirectional architecture: `src/features/` must not import from `src/app/`.",
-  },
-]);
+const sharedLayerRestrictedImports = mergeRestrictedImports(restrictedImports, {
+  patterns: [
+    {
+      group: ["@/features", "@/features/*", "@/app", "@/app/*", "**/features/*", "**/app/*"],
+      message:
+        "Unidirectional architecture: `src/shared/` must not import from `src/features/` or `src/app/`.",
+    },
+  ],
+});
+
+const sharedPureLayerRestrictedImports = mergeRestrictedImports(
+  sharedLayerRestrictedImports,
+  pureModuleReactBan,
+);
+
+const featuresLayerRestrictedImports = mergeRestrictedImports(restrictedImports, {
+  patterns: [
+    {
+      group: ["@/app", "@/app/*", "**/app/*"],
+      message: "Unidirectional architecture: `src/features/` must not import from `src/app/`.",
+    },
+  ],
+});
+
+const featureDataLayerRestrictedImports = mergeRestrictedImports(featuresLayerRestrictedImports, {
+  patterns: [
+    {
+      group: [
+        "**/components",
+        "**/components/*",
+        "@/features/*/components",
+        "@/features/*/components/*",
+      ],
+      message:
+        "Intra-slice architecture: feature `api/` and `lib/` modules must not import from `components/`.",
+    },
+  ],
+});
+
+const featurePureLayerRestrictedImports = mergeRestrictedImports(
+  featureDataLayerRestrictedImports,
+  pureModuleReactBan,
+);
 
 export default tseslint.config(
   {
@@ -154,8 +202,9 @@ export default tseslint.config(
     },
   },
 
-  // Feature-based architecture layer boundaries (.claude/rules/architecture.md)
-  // Enforces unidirectional flow: src/shared -> src/features -> src/app (dormant in non-feature repos).
+  // Feature-based architecture layer & intra-slice boundaries (.claude/rules/architecture.md)
+  // Enforces unidirectional flow (`shared -> features -> app`) plus pure-module & UI-decoupling
+  // rules (ordered broad -> specific so inherited restrictions stay intact; dormant in non-feature repos).
   {
     files: ["**/src/shared/**/*.{ts,tsx}"],
     ignores: ["**/*.{test,spec}.{ts,tsx}"],
@@ -171,6 +220,28 @@ export default tseslint.config(
     },
   },
   {
+    files: [
+      "**/src/shared/lib/**/*.{ts,tsx}",
+      "**/src/shared/**/*.schemas.{ts,tsx}",
+      "**/src/shared/**/*.schema.{ts,tsx}",
+    ],
+    ignores: ["**/*.{test,spec}.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", sharedPureLayerRestrictedImports],
+    },
+  },
+  {
+    files: [
+      "**/src/shared/lib/**/*.{js,jsx}",
+      "**/src/shared/**/*.schemas.{js,jsx}",
+      "**/src/shared/**/*.schema.{js,jsx}",
+    ],
+    ignores: ["**/*.{test,spec}.{js,jsx}"],
+    rules: {
+      "no-restricted-imports": ["error", sharedPureLayerRestrictedImports],
+    },
+  },
+  {
     files: ["**/src/features/**/*.{ts,tsx}"],
     ignores: ["**/*.{test,spec}.{ts,tsx}"],
     rules: {
@@ -182,6 +253,42 @@ export default tseslint.config(
     ignores: ["**/*.{test,spec}.{js,jsx}"],
     rules: {
       "no-restricted-imports": ["error", featuresLayerRestrictedImports],
+    },
+  },
+  {
+    files: ["**/src/features/*/api/**/*.{ts,tsx}"],
+    ignores: ["**/*.{test,spec}.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", featureDataLayerRestrictedImports],
+    },
+  },
+  {
+    files: ["**/src/features/*/api/**/*.{js,jsx}"],
+    ignores: ["**/*.{test,spec}.{js,jsx}"],
+    rules: {
+      "no-restricted-imports": ["error", featureDataLayerRestrictedImports],
+    },
+  },
+  {
+    files: [
+      "**/src/features/*/lib/**/*.{ts,tsx}",
+      "**/src/features/**/*.schemas.{ts,tsx}",
+      "**/src/features/**/*.schema.{ts,tsx}",
+    ],
+    ignores: ["**/*.{test,spec}.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", featurePureLayerRestrictedImports],
+    },
+  },
+  {
+    files: [
+      "**/src/features/*/lib/**/*.{js,jsx}",
+      "**/src/features/**/*.schemas.{js,jsx}",
+      "**/src/features/**/*.schema.{js,jsx}",
+    ],
+    ignores: ["**/*.{test,spec}.{js,jsx}"],
+    rules: {
+      "no-restricted-imports": ["error", featurePureLayerRestrictedImports],
     },
   },
 

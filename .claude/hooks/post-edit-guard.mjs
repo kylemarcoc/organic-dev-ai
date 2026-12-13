@@ -162,12 +162,24 @@ function hasNoopenerInTagWindow(maskedLines, index) {
 }
 
 const FEATURE_LAYER_PATH_RE = /^(.*(?:^|\/)src)\/(shared|features)\/(.+)$/;
+const SCHEMA_FILE_RE = /\.schemas?\.(?:ts|js|mts|cts|mjs|cjs)$/i;
+const BARREL_INDEX_RE = /(?:^|\/)index\.(?:ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i;
+const REACT_IMPORT_RE = /^react(?:-dom)?(?:\/|$)/;
+const WILDCARD_BARREL_RE = /\bexport\s+\*\s+from\s*["'][^"']+["']/;
+const RAW_FETCH_CALL_RE = /(?:^|[^\w$.])fetch\s*\(|\b(?:window|globalThis)\.fetch\s*\(/;
 
 /**
  * Detects whether a normalized file path lives inside a feature-first `src/shared/` or
  * `src/features/<name>/` layer. Returns `null` for `src/app/` or non-feature-based layouts.
  * @param {string} normalizedPath
- * @returns {{ layer: "shared" | "features", featureName: string | null, relFromSrc: string } | null}
+ * @returns {{
+ *   layer: "shared" | "features",
+ *   featureName: string | null,
+ *   subLayer: string | null,
+ *   relFromSrc: string,
+ *   isSchemaFile: boolean,
+ *   isBarrelIndex: boolean,
+ * } | null}
  */
 function detectFeatureLayer(normalizedPath) {
   const match = normalizedPath.match(FEATURE_LAYER_PATH_RE);
@@ -175,12 +187,17 @@ function detectFeatureLayer(normalizedPath) {
   const layer = /** @type {"shared" | "features"} */ (match[2]);
   const rest = match[3];
   const relFromSrc = `${layer}/${rest}`;
-  if (layer === "shared") {
-    return { layer, featureName: null, relFromSrc };
-  }
   const parts = rest.split("/");
+  const isSchemaFile = SCHEMA_FILE_RE.test(normalizedPath);
+  const isBarrelIndex = BARREL_INDEX_RE.test(normalizedPath);
+
+  if (layer === "shared") {
+    const subLayer = parts.length >= 2 && parts[0] ? parts[0] : null;
+    return { layer, featureName: null, subLayer, relFromSrc, isSchemaFile, isBarrelIndex };
+  }
   const featureName = parts.length >= 2 && parts[0] ? parts[0] : null;
-  return { layer, featureName, relFromSrc };
+  const subLayer = parts.length >= 3 && parts[1] ? parts[1] : null;
+  return { layer, featureName, subLayer, relFromSrc, isSchemaFile, isBarrelIndex };
 }
 
 /**
@@ -229,15 +246,19 @@ function resolveImportTarget(specifier, fileLayer) {
   }
 
   if (targetRel === "app" || targetRel.startsWith("app/")) {
-    return { layer: "app", featureName: null };
+    return { layer: "app", featureName: null, subLayer: null };
   }
   if (targetRel === "shared" || targetRel.startsWith("shared/")) {
-    return { layer: "shared", featureName: null };
+    const rest = targetRel.slice("shared/".length);
+    const subLayer = rest ? rest.split("/")[0] || null : null;
+    return { layer: "shared", featureName: null, subLayer };
   }
   if (targetRel === "features" || targetRel.startsWith("features/")) {
     const rest = targetRel.slice("features/".length);
-    const featureName = rest ? rest.split("/")[0] || null : null;
-    return { layer: "features", featureName };
+    const parts = rest ? rest.split("/") : [];
+    const featureName = parts[0] || null;
+    const subLayer = parts.length >= 2 ? parts[1] || null : null;
+    return { layer: "features", featureName, subLayer };
   }
   return null;
 }
@@ -560,9 +581,27 @@ export function evaluatePostEdit(filePath, content) {
       );
     }
 
-    // 13 & 14. Feature-based architecture layer & cross-feature boundaries
+    // 13–18. Feature-based architecture layer, cross-feature & intra-slice boundaries
     if (featureLayer) {
-      for (const specifier of extractImportSpecifiers(codeLine)) {
+      const specifiers = extractImportSpecifiers(codeLine);
+
+      for (const specifier of specifiers) {
+        // 16. no-react-in-pure-module
+        if (
+          (featureLayer.subLayer === "lib" || featureLayer.isSchemaFile) &&
+          REACT_IMPORT_RE.test(specifier)
+        ) {
+          record(
+            "warn",
+            "no-react-in-pure-module",
+            "architecture.md",
+            i,
+            `Pure ${featureLayer.isSchemaFile ? "schema" : "`lib/`"} module should not import React (\`${specifier}\`).`,
+            "Keep schemas and `lib/` helpers framework-free; move React bindings into `hooks/` or `components/`.",
+          );
+          continue;
+        }
+
         const target = resolveImportTarget(specifier, featureLayer);
         if (!target) continue;
 
@@ -571,6 +610,7 @@ export function evaluatePostEdit(filePath, content) {
             (target.layer === "features" || target.layer === "app")) ||
           (featureLayer.layer === "features" && target.layer === "app")
         ) {
+          // 13. no-upward-layer-import
           record(
             "warn",
             "no-upward-layer-import",
@@ -586,6 +626,7 @@ export function evaluatePostEdit(filePath, content) {
           target.featureName &&
           target.featureName !== featureLayer.featureName
         ) {
+          // 14. no-cross-feature-import
           record(
             "warn",
             "no-cross-feature-import",
@@ -594,7 +635,53 @@ export function evaluatePostEdit(filePath, content) {
             `Feature \`${featureLayer.featureName}\` imports directly from sibling feature \`${target.featureName}\` (\`${specifier}\`).`,
             "Keep features isolated: compose sibling features in `src/app/` or promote reusable primitives to `src/shared/`.",
           );
+        } else if (
+          featureLayer.layer === "features" &&
+          featureLayer.featureName &&
+          (featureLayer.subLayer === "api" || featureLayer.subLayer === "lib") &&
+          target.layer === "features" &&
+          target.featureName === featureLayer.featureName &&
+          target.subLayer === "components"
+        ) {
+          // 15. no-ui-import-in-data-layer
+          record(
+            "warn",
+            "no-ui-import-in-data-layer",
+            "architecture.md",
+            i,
+            `\`src/features/${featureLayer.featureName}/${featureLayer.subLayer}/\` must not import from \`components/\` (\`${specifier}\`).`,
+            "Keep data and pure domain modules decoupled from React UI components (`components/ -> hooks/ -> api/ -> lib/`).",
+          );
         }
+      }
+
+      // 17. no-barrel-reexport
+      if (featureLayer.isBarrelIndex && WILDCARD_BARREL_RE.test(codeLine)) {
+        record(
+          "warn",
+          "no-barrel-reexport",
+          "architecture.md",
+          i,
+          "Wildcard barrel re-export (`export * from ...`) in `index` file hinders tree-shaking and invites circular dependencies.",
+          "Import symbols directly via named imports instead of broad barrel `index.ts` re-exports.",
+        );
+      }
+
+      // 18. no-fetch-in-feature-component
+      if (
+        featureLayer.layer === "features" &&
+        featureLayer.subLayer === "components" &&
+        RAW_FETCH_CALL_RE.test(codeLine) &&
+        !/\bfunction\s+fetch\s*\(/.test(codeLine)
+      ) {
+        record(
+          "warn",
+          "no-fetch-in-feature-component",
+          "architecture.md",
+          i,
+          "Raw `fetch()` call inside a feature UI component bypasses the feature `api/` boundary.",
+          "Move data fetching into `api/<feature>.queries.ts` or `api/<feature>.mutations.ts` using `shared/api/http` and TanStack Query.",
+        );
       }
     }
   }

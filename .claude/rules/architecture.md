@@ -22,11 +22,19 @@ paths:
 - Compose cooperating features at the `src/app/` level via props, callbacks, or route state rather than coupling their internals.
 - Promote a component, hook, schema, or helper from a feature into `src/shared/` only when genuinely reused by 2+ features (avoid speculative premature sharing).
 
-## Vertical Slices & Colocation
-- Keep each feature self-contained under `src/features/<name>/` with colocated `api/`, `components/`, optional `hooks/`, and tests (`*.test.tsx`).
-- Keep `src/shared/` focused on domain-agnostic primitives and infrastructure (`api/http`, `config/env`, reusable `ui/` primitives).
+## Intra-Slice File Roles & Internal Flow
+- Inside `src/features/<name>/`, keep dependencies one-way: `components/` -> `hooks/` -> `api/` -> `lib/` & `*.schemas.ts`.
+- **`api/`**: Place Zod boundary schemas (`*.schemas.ts`), `queryOptions()` factories (`*.queries.ts`), and typed mutations (`*.mutations.ts`). Never import from `components/`.
+- **`components/`**: Keep UI pure and accessible. Route data fetching through `api/` + TanStack Query instead of calling raw `fetch()` inside components.
+- **`hooks/` (optional)**: Add only for non-trivial reusable `use*` logic; keep JSX out of hooks.
+- **`lib/` (optional) & `*.schemas.ts`**: Keep pure domain helpers and schemas free of `react` / `react-dom` imports so they stay framework-independent and fast to test.
+- Keep small slices minimal—do not scaffold empty `hooks/` or `lib/` folders or catch-all `types.ts` files.
+
+## Shared & App Folder Discipline
+- **`src/shared/`**: Limit to domain-agnostic infrastructure (`api/http`, `config/env`), reusable accessible primitives (`ui/`—no TanStack Query or domain concepts), and pure generic utilities (`lib/`—no `react`).
+- **`src/app/`**: Keep `App.tsx`, `providers.tsx`, `router.tsx`, and optional `routes/` shells thin—compose features without embedding domain logic or API definitions.
 - Avoid creating parallel top-level `src/components/`, `src/hooks/`, or `src/utils/` dumping grounds alongside `src/features/`.
 
 ## Module Boundaries Without Barrels
-- Enforce isolation through directory boundaries and import rules rather than broad `index.ts` re-export barrels.
+- Enforce isolation through directory boundaries and import rules rather than broad `index.ts` wildcard re-exports (`export * from ...`).
 - Use direct named imports within a slice and from `src/shared/` or `src/app/` so tree-shaking stays effective and circular dependencies are avoided.
