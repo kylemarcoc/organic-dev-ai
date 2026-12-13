@@ -6,10 +6,14 @@
  * - Shell checks apply to both the `Bash` and `PowerShell` tools, after unwrapping prefixes (`sudo`, `env`, `nohup`,
  *   `xargs`, full paths), nested interpreters (`bash -c`, `pwsh -Command`/`-EncodedCommand`, `cmd /c`, `eval`, `iex`),
  *   and command substitutions (`$(...)`, backticks, `<(...)`, PowerShell script blocks); over-nested commands fail closed
- * - Indirect execution: simple variables (`c="git reset --hard"; $c`), unresolved command words (`$x reset --hard`),
- *   quote-split words (`g""it`), line continuations, `Start-Process`/`[Process]::Start`, `find -exec`/`-delete`,
- *   inline interpreter code (`node -e`, `python -c`, `perl -e`, ...), script files (`bash x.sh`, `./x.sh`,
- *   `pwsh -File x.ps1`, `node x.mjs`, heredoc/echo-written scripts), and `package.json` scripts (`npm run x`)
+ * - Indirect execution: variables, arrays, `for`/`foreach` loop values, aliases, and function bodies
+ *   (`c="git reset --hard"; $c`, `cmd=(git ...); "${cmd[@]}"`, `git @args`), unresolved command words
+ *   (`$x reset --hard`), flags only known at runtime (`git reset $MODE`), `rm -rf $UNSET/`, quote-split and escaped
+ *   words (`g""it`, `gi\t`), line continuations, `Start-Process`/`[Process]::Start`, `find -exec`/`-delete`,
+ *   `npx`/`npm exec`, inline interpreter code (`node -e`, `python -c`, `perl -e`, ...), script files (`bash x.sh`,
+ *   `./x.sh`, `pwsh -File x.ps1`, `node x.mjs` with its constants, local imports, and preloads), scripts written in
+ *   the same command (heredoc, `echo >`, `Set-Content`, `Out-File`, `tee`, copies), and `package.json` scripts
+ *   (`npm run x`, workspaces, `--prefix`/`-C`, and `install`/`ci`/`pack`/`version` lifecycle scripts)
  * - Reading, grepping, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
  * - Destructive git commands (`reset --hard`, `push --force`/`-f`/`--force-with-lease`/`+refspec`/`--delete`/`:refspec`/`--mirror`,
  *   `checkout --`/`.`/`-f`/`-B`, `switch --discard-changes`/`-f`/`-C`, `restore`, `clean -f`, `branch -D`/`-f`/`-M`/`-C`,
@@ -109,6 +113,8 @@ function normalizeDeleteTarget(rawTarget) {
     // `$HOME`, `${HOME}`, `$env:USERPROFILE`, `%USERPROFILE%` -> `~`; `$PWD`, `$(pwd)`, `%CD%` -> `.`
     .replace(/^(?:\$HOME|\$\{HOME\}|\$env:(?:HOME|USERPROFILE)|%USERPROFILE%|%HOMEPATH%)(?=\/|$)/i, "~")
     .replace(/^(?:\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`|%CD%)(?=\/|$)/i, ".")
+    // `$UNSET/` or `$UNSET/*` is `/` when the variable is empty (`${VAR:?}/` fails safely and is not matched)
+    .replace(/^(?:\$\{?(?:env:)?[A-Za-z_]\w*\}?|%\w+%)(?=\/\**$)/i, "")
     // Windows drive roots (`C:\\`, `C:/`) -> `/`
     .replace(/^[A-Za-z]:(?=\/|$)/, "")
     // Trailing wildcards (`src/*`, `/*`, `~/*`) target everything inside the directory
@@ -268,8 +274,11 @@ function normalizeWord(token, dialect) {
  */
 function normalizeSegment(segment, dialect) {
   const words = tokenizeShell(segment).map((t) => normalizeWord(t, dialect));
-  if (dialect === "bash" && words[0] && /^[\w\\-]+$/.test(words[0]) && words[0].includes("\\")) {
-    words[0] = words[0].replace(/\\/g, "");
+  if (dialect === "bash") {
+    // Unquoted backslashes escape the next character (`sudo gi\t`, `--ha\rd`); paths with `/`, `.`, or `:` are left alone.
+    for (let i = 0; i < words.length; i += 1) {
+      if (words[i].includes("\\") && /^[\w\\-]+$/.test(words[i])) words[i] = words[i].replace(/\\/g, "");
+    }
   }
   return words.join(" ");
 }
@@ -317,7 +326,13 @@ const WRAPPER_ARG_OPTIONS = new Map([
   ["stdbuf", new Set(["-i", "-o", "-e"])],
   ["timeout", new Set(["-s", "-k", "--signal", "--kill-after"])],
   ["xargs", new Set(["-I", "-n", "-P", "-d", "-L", "-a", "-E", "-s", "--max-args", "--max-procs", "--delimiter", "--arg-file"])],
+  // Package binary runners: `npx tsx x.ts`, `bunx`, `pnpx` (`npx -c '<cmd>'` runs a command string)
+  ["npx", new Set(["-p", "--package"])],
+  ["pnpx", new Set(["-p", "--package"])],
+  ["bunx", new Set(["-p", "--package"])],
 ]);
+/** `npm exec`, `pnpm exec`/`dlx`, `yarn exec`/`dlx`, `bun x` run a package binary like `npx`. */
+const PACKAGE_EXEC_SUBCOMMANDS = new Set(["exec", "dlx", "x"]);
 const POSIX_SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish"]);
 const POWERSHELL_HOSTS = new Set(["pwsh", "powershell"]);
 const PWSH_ARG_OPTIONS = [
@@ -489,10 +504,16 @@ function unwrapShellSegment(rawSegment) {
   let commandWord = "";
 
   for (let guard = 0; guard < 16; guard += 1) {
-    segment = stripLeadingEnvAssignments(segment)
-      .replace(/^(?:\(\s*|\{\s+|!\s+)+/, "")
-      .replace(/^(?:then|do|else|elif|if|while|until)\s+/i, "")
-      .trim();
+    // Peel grouping, control-flow keywords, and function headers (`f() {`, `function f {`): a function
+    // defined in a command is there to be called, so its body is checked as if it runs.
+    for (let previous = ""; previous !== segment; ) {
+      previous = segment;
+      segment = stripLeadingEnvAssignments(segment)
+        .replace(/^(?:function\s+[\w.:-]+(?:\s*\(\s*\))?|[\w.:-]+\s*\(\s*\))\s*/, "")
+        .replace(/^(?:\(\s*|\{\s+|!\s+)+/, "")
+        .replace(/^(?:then|do|else|elif|if|while|until)\s+/i, "")
+        .trim();
+    }
     while (
       segment.endsWith(")") &&
       (segment.match(/\)/g) ?? []).length > (segment.match(/\(/g) ?? []).length
@@ -514,6 +535,11 @@ function unwrapShellSegment(rawSegment) {
         const tok = args[i];
         if (tok === "--") {
           i += 1;
+          break;
+        }
+        if ((lower === "npx" || lower === "pnpx") && (tok === "-c" || tok === "--call")) {
+          nested.push(unquoteScript(args[i + 1] ?? ""));
+          i = args.length;
           break;
         }
         if (lower === "env" && (tok === "-S" || tok === "--split-string")) {
@@ -540,6 +566,28 @@ function unwrapShellSegment(rawSegment) {
       }
       segment = rest.join(" ");
       continue;
+    }
+
+    if (["npm", "pnpm", "yarn", "bun"].includes(lower) && PACKAGE_EXEC_SUBCOMMANDS.has(args[0])) {
+      let i = 1;
+      while (i < args.length && args[i].startsWith("-")) {
+        if (args[i] === "--") {
+          i += 1;
+          break;
+        }
+        if (args[i] === "-c" || args[i] === "--call") {
+          nested.push(unquoteScript(args[i + 1] ?? ""));
+          i = args.length;
+          break;
+        }
+        i += args[i] === "-p" || args[i] === "--package" ? 2 : 1;
+      }
+      if (i < args.length) {
+        segment = args.slice(i).join(" ");
+        continue;
+      }
+      segment = [name, ...args].join(" ");
+      break;
     }
 
     if (POSIX_SHELLS.has(lower)) {
@@ -720,6 +768,10 @@ const SCRIPT_EXTENSIONS = new Map([
   [".php", "php"],
 ]);
 const MAX_SCRIPT_BYTES = 1024 * 1024;
+/** PowerShell parameters of content/copy cmdlets that take a value (so the value is not a positional path). */
+const WRITE_VALUE_PARAMS = new Set(["-path", "-literalpath", "-value", "-filepath", "-destination", "-encoding", "-inputobject", "-width", "-stream"]);
+/** Upper bound on script files and imported modules read for one command. */
+const MAX_FOLLOWED_FILES = 200;
 
 /** Command names tried in place of a command word only known at runtime (`$cmd reset --hard`). */
 const UNRESOLVED_COMMAND_STANDINS = ["git", "rm", "Remove-Item", "npm", "cat", "tee", "cp"];
@@ -733,6 +785,15 @@ const PACKAGE_LIFECYCLE_ALIASES = new Map([
   ["stop", "stop"],
   ["restart", "restart"],
 ]);
+/** Package-manager options that take a separate value (`npm -w pkg`, `pnpm --filter pkg`, `--prefix dir`). */
+const PACKAGE_VALUE_OPTIONS = new Set(["-w", "--workspace", "--prefix", "-C", "--dir", "--cwd", "--filter", "-F", "--registry", "--loglevel", "--tag", "--reporter"]);
+/** pnpm's `-w` is `--workspace-root` and takes no value. */
+const PNPM_VALUE_OPTIONS = new Set([...PACKAGE_VALUE_OPTIONS].filter((o) => o !== "-w"));
+const PACKAGE_DIR_OPTIONS = new Set(["--prefix", "-C", "--dir", "--cwd"]);
+const PACKAGE_WORKSPACE_OPTIONS = new Set(["--workspace", "--workspaces", "-ws", "--filter", "-F", "-r", "--recursive"]);
+const PACKAGE_INSTALL_COMMANDS = new Set(["install", "i", "ci", "add", "isntall", "rebuild", "link", "update", "up", "upgrade"]);
+/** Root lifecycle scripts a dependency install runs. */
+const INSTALL_LIFECYCLE = ["preinstall", "install", "postinstall", "prepublish", "preprepare", "prepare", "postprepare"];
 const BUN_SUBCOMMANDS = new Set([
   "install", "i", "add", "a", "remove", "rm", "update", "outdated", "link", "unlink", "pm", "x", "test",
   "build", "init", "create", "upgrade", "publish", "patch", "audit", "info", "repl", "exec",
@@ -744,7 +805,8 @@ const NODE_VALUE_OPTIONS = new Set([
   "--env-file", "--env-file-if-exists", "--title", "--test-reporter", "--test-reporter-destination",
   "--test-name-pattern", "--test-skip-pattern", "--watch-path", "--inspect-port", "--tsconfig",
 ]);
-const PYTHON_RE = /^(?:python(?:\d+(?:\.\d+)?)?|py|pypy3?)$/;
+const NODE_PRELOAD_OPTIONS = new Set(["-r", "--require", "--import", "--loader", "--experimental-loader"]);
+const PYTHON_RE =/^(?:python(?:\d+(?:\.\d+)?)?|py|pypy3?)$/;
 
 /** Calls that run a command line or argv array. */
 const SPAWN_CALL_NAMES = [
@@ -809,16 +871,21 @@ function literalSpans(code) {
  * @param {string} names Regex alternation of call names
  * @param {boolean} nestedCalls
  * @param {[number, number][]} [spans] Literal ranges from `literalSpans(code)`
+ * @param {((name: string) => string[] | null) | null} [resolve] Resolves identifiers and `${name}` / f-string
+ *   `{name}` placeholders to the string constants they hold, so `execSync(cmd)` with `const cmd = "..."` is seen
  * @returns {string[][]}
  */
-function callArgumentLiterals(code, names, nestedCalls, spans = []) {
+function callArgumentLiterals(code, names, nestedCalls, spans = [], resolve = null) {
   const calls = [];
+  const fill = (value, pattern) =>
+    resolve ? value.replace(pattern, (whole, name) => resolve(name)?.join(" ") ?? whole) : value;
   for (const m of code.matchAll(new RegExp(String.raw`\b(?:${names})\s*\(`, "g"))) {
     if (spans.some(([start, end]) => m.index >= start && m.index < end)) continue;
     const literals = [];
     const stack = [];
     for (let i = m.index + m[0].length; i < code.length; i += 1) {
       const ch = code[i];
+      const atArgument = stack.every((s) => s === "[" || (nestedCalls && s === "("));
       if (ch === '"' || ch === "'" || ch === "`") {
         let j = i + 1;
         let value = "";
@@ -831,8 +898,22 @@ function callArgumentLiterals(code, names, nestedCalls, spans = []) {
             j += 1;
           }
         }
-        if (stack.every((s) => s === "[" || (nestedCalls && s === "("))) literals.push(value);
+        if (atArgument) {
+          if (ch === "`") value = fill(value, /\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g);
+          else if (/[fF]/.test(code[i - 1] ?? "")) value = fill(value, /\{([A-Za-z_]\w*)\}/g);
+          literals.push(value);
+        }
         i = j;
+        continue;
+      }
+      if (resolve && atArgument && /[A-Za-z_$]/.test(ch) && !/[\w$.]/.test(code[i - 1] ?? "")) {
+        const name = code.slice(i).match(/^[\w$]+/)[0];
+        const after = code.slice(i + name.length).match(/^\s*(\S)/)?.[1];
+        // Skip member access, calls, object keys, and keyword arguments (`cwd=...`); string prefixes (`f"..."`) too.
+        if (!["(", ".", ":", "="].includes(after) && !/^[fFrRbBuU]{1,2}$/.test(name)) {
+          literals.push(...(resolve(name) ?? []));
+        }
+        if (!/^[fFrRbBuU]{1,2}$/.test(name) || !/["']/.test(after ?? "")) i += name.length - 1;
         continue;
       }
       if (ch === "(" || ch === "[" || ch === "{") stack.push(ch);
@@ -844,6 +925,96 @@ function callArgumentLiterals(code, names, nestedCalls, spans = []) {
     calls.push(literals);
   }
   return calls;
+}
+
+const JS_KEYWORDS = new Set(["true", "false", "null", "undefined", "new", "await", "typeof", "void", "this", "None", "True", "False"]);
+
+/**
+ * Builds a resolver for simple string constants (`const cmd = "git " + mode`, `args = ["reset", "--hard"]`,
+ * Python `CMD = f"git {mode}"`), so spawn calls that pass variables can still be checked.
+ * @param {string} code
+ * @param {string} lang
+ * @returns {(name: string) => string[] | null}
+ */
+function constantResolver(code, lang) {
+  const definitions = new Map();
+  const re =
+    lang === "python"
+      ? /^[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*([^\n]+)/gm
+      : /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
+  for (const m of code.matchAll(re)) definitions.set(m[1], m[2]);
+
+  const resolve = (name, seen = new Set()) => {
+    if (!definitions.has(name) || seen.has(name) || seen.size > 16 || JS_KEYWORDS.has(name)) return null;
+    seen.add(name);
+    const expr = definitions.get(name);
+    const items = [];
+    const parts = /([fF]?)"((?:\\.|[^"\\])*)"|([fF]?)'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`|([A-Za-z_$][\w$]*)/g;
+    for (const p of expr.matchAll(parts)) {
+      const sub = (value, pattern) =>
+        value.replace(pattern, (whole, inner) => resolve(inner, new Set(seen))?.join(" ") ?? whole);
+      if (p[2] !== undefined) items.push(p[1] ? sub(p[2], /\{([A-Za-z_]\w*)\}/g) : p[2].replace(/\\(.)/g, "$1"));
+      else if (p[4] !== undefined) items.push(p[3] ? sub(p[4], /\{([A-Za-z_]\w*)\}/g) : p[4].replace(/\\(.)/g, "$1"));
+      else if (p[5] !== undefined) items.push(sub(p[5], /\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g));
+      else {
+        const before = expr[p.index - 1] ?? "";
+        const after = expr.slice(p.index + p[6].length).match(/^\s*(\S)/)?.[1];
+        if (before !== "." && after !== "(" && after !== ".") items.push(...(resolve(p[6], new Set(seen)) ?? []));
+      }
+    }
+    return items.length ? items : null;
+  };
+  return (name) => resolve(name);
+}
+
+const JS_MODULE_EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"];
+
+/**
+ * Resolves the local modules a script imports (`./x.mjs`, `require("../lib")`, Python `from .x import y`,
+ * `import helpers`) to files next to it; packages from `node_modules` / site-packages are not followed.
+ * @param {string} code
+ * @param {string} lang
+ * @param {string} baseDir
+ * @returns {string[]}
+ */
+function localImports(code, lang, baseDir) {
+  const isFile = (p) => {
+    try {
+      return fs.statSync(p).isFile();
+    } catch {
+      return false;
+    }
+  };
+  const found = [];
+  if (lang === "js") {
+    const specRe = /(?:\bfrom\s+|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)(["'])(\.\.?\/[^"']*)\1/gm;
+    for (const m of code.matchAll(specRe)) {
+      const base = path.resolve(baseDir, m[2]);
+      const swapped = base.replace(/\.(m|c)?jsx?$/, (_e, mc) => `.${mc ?? ""}ts`);
+      const candidates = [
+        base,
+        swapped,
+        `${swapped}x`,
+        ...JS_MODULE_EXTENSIONS.map((ext) => base + ext),
+        ...JS_MODULE_EXTENSIONS.map((ext) => path.join(base, `index${ext}`)),
+      ];
+      const hit = candidates.find(isFile);
+      if (hit) found.push(hit);
+    }
+  } else if (lang === "python") {
+    const modules = [];
+    for (const m of code.matchAll(/^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import\b/gm)) modules.push([m[1].length, m[2]]);
+    for (const m of code.matchAll(/^[ \t]*import[ \t]+([\w.]+(?:[ \t]*,[ \t]*[\w.]+)*)/gm)) {
+      for (const name of m[1].split(",")) modules.push([0, name.trim()]);
+    }
+    for (const [dots, name] of modules) {
+      const dir = path.resolve(baseDir, ...Array(Math.max(dots - 1, 0)).fill(".."));
+      const base = path.join(dir, ...name.split(".").filter(Boolean));
+      const hit = [`${base}.py`, path.join(base, "__init__.py")].find(isFile);
+      if (hit) found.push(hit);
+    }
+  }
+  return found;
 }
 
 /**
@@ -934,6 +1105,11 @@ function interpreterTargets(lower, rawWord, args, dialect) {
         break;
       }
       if (tok.startsWith("-")) {
+        // Preloaded modules (`-r ./setup.cjs`, `--import=./register.mjs`) run before the script.
+        const value = eq === -1 ? rest[i + 1] : tok.slice(eq + 1);
+        if (NODE_PRELOAD_OPTIONS.has(flag) && value && /^\.{0,2}[\\/]|\.[cm]?[jt]s$/.test(unquoteScript(value))) {
+          file(value, "js");
+        }
         if (eq === -1 && NODE_VALUE_OPTIONS.has(tok)) i += 1;
         continue;
       }
@@ -1016,10 +1192,23 @@ function unresolvedCommandRest(segment) {
  * @returns {string | null}
  */
 function recordAssignments(segment, dialect, vars) {
+  const words = (text) => tokenizeShell(substituteVariables(text, vars, dialect)).map(unquoteScript).join(" ");
   if (dialect === "powershell") {
+    // Aliases: `Set-Alias g git`, `sal -Name g -Value git`, `New-Alias g git`
+    const alias = segment.match(/^(?:set-alias|sal|new-alias|nal)\s+(?:-Name\s+)?(\S+)\s+(?:-Value\s+)?(\S+)/i);
+    if (alias) {
+      vars.set(`alias:${unquoteScript(alias[1]).toLowerCase()}`, unquoteScript(alias[2]));
+      return null;
+    }
     const m = segment.match(/^\$((?:env:)?[A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]+)$/i);
     if (!m) return segment;
     const value = m[2].trim();
+    // Arrays: `$a = 'reset','--hard'` / `$a = @('reset', '--hard')` (splatted by `git $a` or `git @a`)
+    const ITEM = String.raw`(?:'[^']*'|"[^"]*"|[\w.:\\/-]+)`;
+    if (new RegExp(String.raw`^(?:@\(\s*${ITEM}(?:\s*,\s*${ITEM})*\s*\)|${ITEM}(?:\s*,\s*${ITEM})+)$`).test(value)) {
+      vars.set(m[1].toLowerCase(), splitArgumentList(substituteVariables(value, vars, dialect)).join(" "));
+      return null;
+    }
     const tokens = tokenizeShell(value);
     if (tokens.length === 1 && /^(?:["'$]|[\w.:\\/-]+$)/.test(value)) {
       vars.set(m[1].toLowerCase(), unquoteScript(substituteVariables(value, vars, dialect)));
@@ -1030,18 +1219,51 @@ function recordAssignments(segment, dialect, vars) {
   // `set -- git reset --hard` sets the positional parameters that `"$@"` / `$*` expand to.
   const positional = segment.match(/^set\s+--\s+([\s\S]+)$/);
   if (positional) {
-    const value = tokenizeShell(substituteVariables(positional[1], vars, dialect)).map(unquoteScript).join(" ");
+    const value = words(positional[1]);
     vars.set("@", value);
     vars.set("*", value);
     return null;
   }
+  // `for m in --soft --hard; do git reset $m; done`: the loop variable takes every listed value.
+  const loop = segment.match(/^for\s+([A-Za-z_]\w*)\s+in\s+([\s\S]*)$/);
+  if (loop) {
+    vars.set(loop[1], words(loop[2]));
+    return null;
+  }
+  // `alias g=git` / `alias g='git reset'`
+  const alias = segment.match(/^alias\s+([\w.-]+)=([\s\S]+)$/);
+  if (alias) {
+    vars.set(`alias:${alias[1]}`, unquoteScript(alias[2].trim()));
+    return null;
+  }
   const body = segment.replace(/^(?:export|declare|typeset|local|readonly)\s+(?:-\w+\s+)*/, "");
+  // Arrays: `cmd=(git reset --hard)`, `args+=(--hard)`
+  const array = body.match(/^([A-Za-z_]\w*)(\+?)=\(([\s\S]*)\)$/);
+  if (array) {
+    const items = words(array[3]);
+    vars.set(array[1], array[2] && vars.has(array[1]) ? `${vars.get(array[1])} ${items}` : items);
+    return null;
+  }
   if (!/^[A-Za-z_]\w*=/.test(body) || stripLeadingEnvAssignments(`${body} `)) return segment;
   for (const tok of tokenizeShell(body)) {
     const m = tok.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
     if (m) vars.set(m[1], unquoteScript(substituteVariables(m[2], vars, dialect)));
   }
   return null;
+}
+
+/**
+ * Replaces a leading alias (`alias g=git`, `Set-Alias g git`) with what it stands for.
+ * @param {string} segment
+ * @param {Map<string, string>} vars
+ * @param {"bash" | "powershell"} dialect
+ * @returns {string}
+ */
+function expandAlias(segment, vars, dialect) {
+  const first = segment.match(/^\S+/)?.[0];
+  if (!first) return segment;
+  const key = `alias:${dialect === "powershell" ? first.toLowerCase() : first}`;
+  return vars.has(key) ? `${vars.get(key)}${segment.slice(first.length)}` : segment;
 }
 
 /**
@@ -1052,11 +1274,13 @@ function recordAssignments(segment, dialect, vars) {
  * @returns {string}
  */
 function substituteVariables(text, vars, dialect) {
-  if (vars.size === 0 || !text.includes("$")) return text;
+  if (vars.size === 0 || !/[$@]/.test(text)) return text;
+  // Bash `${arr[@]}` / `${arr[0]}` expand to the recorded array (all items, an over-approximation);
+  // PowerShell `@name` splats an array variable into arguments.
   const nameRe =
     dialect === "powershell"
-      ? /^\$(?:\{([^}]+)\}|((?:env:)?[A-Za-z_]\w*))/i
-      : /^\$(?:\{([A-Za-z_]\w*|[@*])\}|([A-Za-z_]\w*|[@*]))/;
+      ? /^[$@](?:\{([^}]+)\}|((?:env:)?[A-Za-z_]\w*))/i
+      : /^\$(?:\{([A-Za-z_]\w*|[@*])(?:\[[^\]]*\])?\}|([A-Za-z_]\w*|[@*]))/;
   const escapeChar = dialect === "bash" ? "\\" : "`";
   let out = "";
   let single = false;
@@ -1075,14 +1299,17 @@ function substituteVariables(text, vars, dialect) {
     }
     if (ch === "'" && !double) single = true;
     else if (ch === '"') double = !double;
-    else if (ch === "$") {
+    else if (
+      ch === "$" ||
+      (ch === "@" && dialect === "powershell" && !double && (i === 0 || /\s/.test(text[i - 1])) && /^@[A-Za-z_]/.test(text.slice(i, i + 2)))
+    ) {
       const m = text.slice(i).match(nameRe);
       const key = m ? (m[1] ?? m[2]) : null;
       const lookup = key && (dialect === "powershell" ? key.toLowerCase() : key);
       if (lookup && vars.has(lookup)) {
         const end = i + m[0].length;
-        if (lookup === "@" && double && text[i - 1] === '"' && text[end] === '"') {
-          // `"$@"` expands to separate words, not one quoted string.
+        if ((lookup === "@" || m[0].includes("[@]")) && double && text[i - 1] === '"' && text[end] === '"') {
+          // `"$@"` / `"${arr[@]}"` expand to separate words, not one quoted string.
           out = out.slice(0, -1) + vars.get(lookup);
           double = false;
           i = end;
@@ -1114,21 +1341,110 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
   const writtenScripts = new Map();
   const packageScripts = new Map();
 
-  const readPackageScripts = (cwd) => {
-    if (!packageScripts.has(cwd)) {
-      let scripts = {};
+  const readPackageJson = (dir) => {
+    if (!packageScripts.has(dir)) {
+      let parsed = null;
       try {
-        const parsed = JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8"));
-        if (parsed && typeof parsed.scripts === "object" && parsed.scripts) scripts = parsed.scripts;
+        parsed = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"));
       } catch {
         // No readable package.json: nothing to inspect.
       }
-      packageScripts.set(cwd, scripts);
+      packageScripts.set(dir, parsed && typeof parsed === "object" ? parsed : {});
     }
-    return packageScripts.get(cwd);
+    return packageScripts.get(dir);
+  };
+  const readPackageScripts = (dir) => {
+    const { scripts } = readPackageJson(dir);
+    return scripts && typeof scripts === "object" ? scripts : {};
   };
 
-  const inspectCode = (rawCode, lang, inline, depth, scope) => {
+  /** Lists the workspace package directories of a monorepo root (`workspaces`, `pnpm-workspace.yaml`). */
+  const workspaceDirs = (root) => {
+    const manifest = readPackageJson(root);
+    const patterns = [];
+    const declared = Array.isArray(manifest.workspaces) ? manifest.workspaces : manifest.workspaces?.packages;
+    if (Array.isArray(declared)) patterns.push(...declared.filter((p) => typeof p === "string"));
+    try {
+      const yaml = fs.readFileSync(path.join(root, "pnpm-workspace.yaml"), "utf8");
+      const block = yaml.match(/^packages:\s*\n((?:[ \t]*-.*\n?|[ \t]*#.*\n?|\s*\n)*)/m)?.[1] ?? "";
+      for (const m of block.matchAll(/^[ \t]*-[ \t]*["']?([^"'\n#]+?)["']?[ \t]*$/gm)) patterns.push(m[1]);
+    } catch {
+      // Not a pnpm workspace.
+    }
+    const dirs = new Set();
+    for (const pattern of patterns) {
+      if (pattern.startsWith("!")) continue;
+      const wildcard = pattern.match(/^(.*?)\/\*{1,2}$/);
+      const base = path.resolve(root, wildcard ? wildcard[1] : pattern);
+      const candidates = [];
+      if (wildcard) {
+        try {
+          for (const entry of fs.readdirSync(base, { withFileTypes: true })) {
+            if (entry.isDirectory()) candidates.push(path.join(base, entry.name));
+          }
+        } catch {
+          // Missing workspace folder.
+        }
+      } else candidates.push(base);
+      for (const dir of candidates) {
+        if (dirs.size < MAX_FOLLOWED_FILES && fs.existsSync(path.join(dir, "package.json"))) dirs.add(dir);
+      }
+    }
+    return [...dirs];
+  };
+
+  /**
+   * Works out which package.json scripts a package-manager command runs, and in which packages:
+   * `npm run x`, `npm test`, `pnpm x`, `yarn workspace a x`, `npm run x -ws`, `pnpm -r x`, `--filter`,
+   * `--prefix`/`-C`/`--dir`/`--cwd`, and lifecycle scripts of `install`/`ci`/`add`/`pack`/`version`.
+   */
+  const packageScriptTargets = (runner, args, cwd) => {
+    const valueOptions = runner === "pnpm" ? PNPM_VALUE_OPTIONS : PACKAGE_VALUE_OPTIONS;
+    let positional = [];
+    let base = cwd;
+    let workspaces = false;
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i];
+      if (tok === "--") break;
+      const eq = tok.startsWith("--") ? tok.indexOf("=") : -1;
+      const flag = eq === -1 ? tok : tok.slice(0, eq);
+      if (!tok.startsWith("-")) {
+        positional.push(tok);
+        continue;
+      }
+      const value = eq === -1 && valueOptions.has(flag) ? args[(i += 1)] : tok.slice(eq + 1);
+      if (PACKAGE_DIR_OPTIONS.has(flag) && value) base = path.resolve(cwd, toNativePath(unquoteScript(value)));
+      if (PACKAGE_WORKSPACE_OPTIONS.has(flag) || (runner !== "pnpm" && flag === "-w")) {
+        workspaces = true;
+      }
+    }
+    if (runner === "yarn" && positional[0] === "workspace") {
+      workspaces = true;
+      positional = positional.slice(2);
+    } else if (runner === "yarn" && positional[0] === "workspaces") {
+      workspaces = true;
+      positional = positional.slice(positional[1] === "foreach" ? 2 : 1);
+    }
+
+    const sub = positional[0];
+    let keys = [];
+    if (["run", "run-script", "rum", "urn"].includes(sub)) {
+      if (positional[1]) keys = [`pre${positional[1]}`, positional[1], `post${positional[1]}`];
+    } else if (sub === undefined ? runner === "yarn" : PACKAGE_INSTALL_COMMANDS.has(sub)) {
+      keys = INSTALL_LIFECYCLE;
+    } else if (sub === "pack") keys = ["prepack", "prepare", "postpack"];
+    else if (sub === "version") keys = ["preversion", "version", "postversion"];
+    else if (PACKAGE_LIFECYCLE_ALIASES.has(sub) && !(runner === "bun" && sub === "test")) {
+      const name = PACKAGE_LIFECYCLE_ALIASES.get(sub);
+      keys = [`pre${name}`, name, `post${name}`];
+    } else if (runner !== "npm" && sub) keys = [`pre${sub}`, sub, `post${sub}`];
+
+    // A workspace selector may name any package, so every workspace package is checked (plus the root).
+    const dirs = workspaces ? [base, ...workspaceDirs(base)] : [base];
+    return { dirs, keys };
+  };
+
+  const inspectCode = (rawCode, lang, inline, depth, scope, filePath = null) => {
     // Script files: whole-line comments are not code (`// execSync("git reset --hard")`).
     const code = inline
       ? rawCode
@@ -1140,7 +1456,18 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
     const runCommand = (cmd) => {
       if (cmd && cmd.trim()) visit(cmd, depth + 1, "bash", { cwd: scope.cwd, vars: new Map() });
     };
-    for (const literals of callArgumentLiterals(code, SPAWN_CALL_NAMES, false, spans)) {
+    // Local modules the code imports run too; they are followed at the same depth (bounded by a file budget),
+    // so a deep import graph is not mistaken for over-nesting.
+    if (lang === "js" || lang === "python") {
+      for (const imported of localImports(code, lang, filePath ? path.dirname(filePath) : scope.cwd)) {
+        if (seenFiles.has(imported) || seenFiles.size >= MAX_FOLLOWED_FILES) continue;
+        seenFiles.add(imported);
+        const content = readScriptFile(imported);
+        if (content !== null) inspectCode(content, lang, false, depth, scope, imported);
+      }
+    }
+    const resolve = constantResolver(code, lang);
+    for (const literals of callArgumentLiterals(code, SPAWN_CALL_NAMES, false, spans, resolve)) {
       for (const literal of literals) runCommand(literal);
       if (literals.length > 1) runCommand(literals.join(" "));
     }
@@ -1172,7 +1499,7 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
         );
       }
     }
-    for (const literals of callArgumentLiterals(code, DELETE_CALL_NAMES, inline, spans)) {
+    for (const literals of callArgumentLiterals(code, DELETE_CALL_NAMES, inline, spans, resolve)) {
       const target = literals.find((l) => CRITICAL_DELETE_TARGETS.has(normalizeDeleteTarget(l)));
       if (target) {
         result.reasons.push(
@@ -1182,7 +1509,7 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
     }
   };
 
-  const inspectScript = (content, kind, depth, scope) => {
+  const inspectScript = (content, kind, depth, scope, filePath = null) => {
     if (kind === "bash" || kind === "cmd" || kind === "powershell") {
       const lang = kind === "powershell" ? "powershell" : "bash";
       visit(stripScriptComments(content, kind), depth, lang, { cwd: scope.cwd, vars: new Map() });
@@ -1191,8 +1518,23 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
         result.tooDeep = true;
         return;
       }
-      inspectCode(content, kind, false, depth, scope);
+      inspectCode(content, kind, false, depth, scope, filePath);
     }
+  };
+
+  /** Reads a script from the pending writes of this command or from disk; null when unreadable or binary. */
+  const readScriptFile = (abs) => {
+    let content = writtenScripts.get(abs);
+    if (content === undefined) {
+      try {
+        const stat = fs.statSync(abs);
+        if (!stat.isFile() || stat.size > MAX_SCRIPT_BYTES) return null;
+        content = fs.readFileSync(abs, "utf8");
+      } catch {
+        return null;
+      }
+    }
+    return content.includes("\0") ? null : content;
   };
 
   const resolveScriptPath = (rawPath, scope) => {
@@ -1209,21 +1551,12 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
 
   const visitFile = (rawPath, hintKind, depth, scope) => {
     const abs = resolveScriptPath(rawPath, scope);
-    if (!abs || seenFiles.has(abs)) return;
+    if (!abs || seenFiles.has(abs) || seenFiles.size >= MAX_FOLLOWED_FILES) return;
     seenFiles.add(abs);
-    let content = writtenScripts.get(abs);
-    if (content === undefined) {
-      try {
-        const stat = fs.statSync(abs);
-        if (!stat.isFile() || stat.size > MAX_SCRIPT_BYTES) return;
-        content = fs.readFileSync(abs, "utf8");
-      } catch {
-        return;
-      }
-    }
-    if (content.includes("\0")) return;
+    const content = readScriptFile(abs);
+    if (content === null) return;
     const kind = SCRIPT_EXTENSIONS.get(path.extname(abs).toLowerCase()) ?? shebangKind(content) ?? hintKind;
-    if (kind) inspectScript(content, kind, depth + 1, scope);
+    if (kind) inspectScript(content, kind, depth + 1, scope, abs);
   };
 
   /** Follows what a normalized segment runs beyond itself: cd, package scripts, interpreters, script files. */
@@ -1242,17 +1575,11 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
     }
 
     if (PACKAGE_RUNNERS.has(lower)) {
-      const positional = args.filter((t) => !t.startsWith("-"));
-      const sub = positional[0];
-      let name;
-      if (["run", "run-script", "rum", "urn"].includes(sub)) name = positional[1];
-      else if (PACKAGE_LIFECYCLE_ALIASES.has(sub) && !(lower === "bun" && sub === "test")) {
-        name = PACKAGE_LIFECYCLE_ALIASES.get(sub);
-      } else if (lower !== "npm") name = sub;
-      if (name) {
-        const scripts = readPackageScripts(scope.cwd);
-        for (const key of [`pre${name}`, name, `post${name}`]) {
-          if (typeof scripts[key] === "string") visit(scripts[key], depth + 1, "bash", scope);
+      const { dirs, keys } = packageScriptTargets(lower, args, scope.cwd);
+      for (const dir of dirs) {
+        const scripts = readPackageScripts(dir);
+        for (const key of keys) {
+          if (typeof scripts[key] === "string") visit(scripts[key], depth + 1, "bash", { cwd: dir, vars: new Map() });
         }
       }
     }
@@ -1271,21 +1598,58 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
       }
     }
 
-    // `echo 'git reset --hard' > x.sh` writes a script that may run later in the same command.
-    if (lower === "echo" || lower === "printf") {
-      const redirect = tokens.findIndex((t) => /^\d?>>?/.test(t));
-      const target = redirect === -1 ? undefined : tokens[redirect].replace(/^\d?>>?/, "") || tokens[redirect + 1];
-      if (target) {
-        const body = tokens.slice(1, redirect).filter((t) => !t.startsWith("-")).map(unquoteScript).join(" ");
-        recordWrittenScript(target, lower === "printf" ? body.replace(/\\n/g, "\n") : body, scope);
-      }
+    recordScriptWrites(tokens, lower, dialectHere, scope);
+  };
+
+  /**
+   * Records scripts written in this command so running them later in the same command is inspected:
+   * `echo ... > x.sh`, PowerShell `'...' > x.ps1`, `Set-Content`/`Add-Content`, and piped
+   * `... | tee x.sh` / `Out-File x.ps1` / `Set-Content x.ps1`, plus copies onto a script path.
+   */
+  const recordScriptWrites = (tokens, lower, dialectHere, scope) => {
+    const redirect = tokens.findIndex((t) => /^\d?>>?/.test(t));
+    const redirectTarget = redirect === -1 ? undefined : tokens[redirect].replace(/^\d?>>?/, "") || tokens[redirect + 1];
+    const before = redirect === -1 ? tokens : tokens.slice(0, redirect);
+    const bareString = dialectHere === "powershell" && /^["']/.test(tokens[0]);
+    const pipedIn = scope.lastOutput;
+    scope.lastOutput = undefined;
+
+    if (bareString || ["echo", "printf", "write-output", "write"].includes(lower)) {
+      const words = (bareString ? before : before.slice(1)).filter((t) => !/^-[a-zA-Z]+$/.test(t)).map(unquoteScript);
+      const output = lower === "printf" ? words.join(" ").replace(/\\n/g, "\n") : words.join(" ");
+      if (redirectTarget) recordWrittenScript(redirectTarget, output, scope);
+      else scope.lastOutput = output;
+      return;
+    }
+    if (redirectTarget && pipedIn !== undefined) recordWrittenScript(redirectTarget, pipedIn, scope);
+
+    const args = before.slice(1);
+    const named = (names) => {
+      const idx = args.findIndex((t) => names.includes(t.toLowerCase()));
+      return idx === -1 ? undefined : args[idx + 1];
+    };
+    const positional = args.filter((t, i) => !t.startsWith("-") && !WRITE_VALUE_PARAMS.has(args[i - 1]?.toLowerCase()));
+    if (["set-content", "sc", "add-content", "ac"].includes(lower)) {
+      const target = named(["-path", "-literalpath"]) ?? positional.shift();
+      const valueToken = named(["-value"]) ?? positional[0];
+      const value = valueToken !== undefined ? splitArgumentList(valueToken).join("\n") : pipedIn;
+      if (target && value !== undefined) recordWrittenScript(target, value, scope);
+    } else if (["out-file", "tee-object", "tee"].includes(lower)) {
+      const target = named(["-filepath", "-path", "-literalpath"]) ?? positional[0];
+      if (target && pipedIn !== undefined) recordWrittenScript(target, pipedIn, scope);
+    } else if (["cp", "copy", "copy-item", "cpi", "mv", "move", "move-item", "mi"].includes(lower)) {
+      const from = named(["-path", "-literalpath"]) ?? positional[0];
+      const to = named(["-destination"]) ?? (positional.length >= 2 ? positional[positional.length - 1] : undefined);
+      const source = from && to ? resolveScriptPath(from, scope) : null;
+      const content = source ? readScriptFile(source) : null;
+      if (content !== null) recordWrittenScript(to, content, scope);
     }
   };
 
   const visitSegment = (rawSegment, depth, dialectHere, scope) => {
     const assigned = recordAssignments(rawSegment.trim(), dialectHere, scope.vars);
     if (assigned === null) return;
-    const substituted = substituteVariables(assigned, scope.vars, dialectHere);
+    const substituted = expandAlias(substituteVariables(assigned, scope.vars, dialectHere), scope.vars, dialectHere);
     const { segment, nested, commandWord } = unwrapShellSegment(normalizeSegment(substituted, dialectHere));
     if (segment) result.segments.push(segment);
     const rest = unresolvedCommandRest(segment);
@@ -1312,6 +1676,18 @@ export function expandShellCommand(command, dialect = "bash", options = {}) {
         for (const inner of extractEmbeddedCommands(body, dialectHere)) visit(inner, depth + 1, dialectHere, scope);
       }
       if (target) recordWrittenScript(target, body, scope);
+    }
+    // Pre-scan assignments, loop variables, and aliases so script blocks and substitutions
+    // (checked before the top-level segments) already see them.
+    for (const rawSegment of splitShellSegments(text)) {
+      const unwrappedStart = rawSegment.trim().replace(/^(?:\{\s+|\(\s*|do\s+|then\s+)+/, "");
+      recordAssignments(unwrappedStart, dialectHere, scope.vars);
+    }
+    if (dialectHere === "powershell") {
+      for (const m of text.matchAll(/\bforeach\s*\(\s*\$([A-Za-z_]\w*)\s+in\s+([^)]*)\)/gi)) {
+        const list = substituteVariables(m[2].trim(), scope.vars, dialectHere);
+        scope.vars.set(m[1].toLowerCase(), splitArgumentList(list).join(" "));
+      }
     }
     for (const inner of extractEmbeddedCommands(text, dialectHere)) {
       visit(inner, depth + 1, dialectHere, scope);
@@ -1340,6 +1716,34 @@ function hasShortFlag(token, letter) {
 /** @param {string} token */
 function unquote(token) {
   return token.replace(/^(["'])(.*)\1$/, "$2");
+}
+
+/** Git subcommands where every argument may be a destructive flag, and those where only the first one can be. */
+const RUNTIME_ARG_ANY = new Set(["reset", "clean", "restore", "gc", "prune", "commit"]);
+const RUNTIME_ARG_FIRST = new Set(["stash", "reflog"]);
+/** Options whose value is free text (a message, author, file), not a flag. */
+const GIT_TEXT_VALUE_OPTIONS = new Set(["-m", "--message", "-F", "--file", "-C", "-c", "--author", "--date", "--reuse-message", "--reedit-message", "--fixup", "--squash", "--pathspec-from-file"]);
+
+/**
+ * Returns a plain variable reference (`$MODE`, `${MODE}`) passed where it could be a destructive flag.
+ * @param {string} subcommand
+ * @param {string[]} rest
+ * @returns {string | null}
+ */
+function runtimeOnlyGitArgument(subcommand, rest) {
+  const isVar = (t) => /^\$\{?(?:env:)?[A-Za-z_]\w*\}?$/i.test(t) && !/^\$(?:true|false|null)$/i.test(t);
+  if (RUNTIME_ARG_FIRST.has(subcommand)) return rest[0] && isVar(rest[0]) ? rest[0] : null;
+  if (!RUNTIME_ARG_ANY.has(subcommand)) return null;
+  for (let i = 0; i < rest.length; i += 1) {
+    const t = rest[i];
+    if (t === "--") return null;
+    if (GIT_TEXT_VALUE_OPTIONS.has(t) || /^-[a-zA-Z]*m$/.test(t)) {
+      i += 1;
+      continue;
+    }
+    if (isVar(t)) return t;
+  }
+  return null;
 }
 
 /**
@@ -1375,6 +1779,15 @@ function checkGitSegment(segment) {
 
   if (!subcommand) {
     return reasons;
+  }
+
+  // A flag held in a variable the guard cannot resolve (`git reset $MODE`, `read m; git clean $m`) could be
+  // `--hard` / `-f` / `--no-verify`. Only for subcommands where a variable argument is not a normal branch or path.
+  const runtimeArg = runtimeOnlyGitArgument(subcommand, rest);
+  if (runtimeArg) {
+    reasons.push(
+      `[core-workflow.md] Blocked \`git ${subcommand}\` with an argument only known at runtime (\`${runtimeArg}\`): it could be a destructive flag. Spell out the arguments so they can be checked.`,
+    );
   }
 
   if (subcommand === "reset" && rest.some((t) => t === "--hard")) {

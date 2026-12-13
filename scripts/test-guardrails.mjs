@@ -3440,3 +3440,148 @@ test("pre-tool-guard follows variables, Start-Process, find, inline interpreter 
     assert.equal(result.blocked, false, `Expected ${command} to be allowed in this repo (${result.reasons.join(" ")})`);
   }
 });
+
+test("pre-tool-guard follows loops, arrays, functions, aliases, runtime-only flags, built commands, imports, script writes, workspaces, and lifecycle scripts", (t) => {
+  const dir = makeTempDir(t, "organic-pre-indirect2-");
+  const write = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), typeof content === "string" ? content : JSON.stringify(content), "utf8");
+  };
+  const spawnImport = 'import { execSync, spawnSync } from "node:child_process";\n';
+  write("scripts/reset.sh", "git reset --hard\n");
+  // Commands built at runtime inside JS/Python scripts
+  write("scripts/template.mjs", `${spawnImport}const mode = "--hard";\nconst cmd = \`git reset \${mode}\`;\nexecSync(cmd);\n`);
+  write("scripts/concat.mjs", `${spawnImport}const base = "git push";\nexecSync(base + " --force");\n`);
+  write("scripts/argv.mjs", `${spawnImport}const args = ["clean", "-fdx"];\nspawnSync("git", args);\n`);
+  write("scripts/fstring.py", 'import subprocess\nMODE = "--hard"\nsubprocess.run(f"git reset {MODE}", shell=True)\n');
+  write("scripts/wipe-var.mjs", 'import fs from "node:fs";\nconst target = ".git";\nfs.rmSync(target, { recursive: true });\n');
+  write("scripts/safe.mjs", `${spawnImport}const cmd = "git status";\nexecSync(cmd);\nconst dir = "dist";\n`);
+  // Imported local modules and preloads
+  write("scripts/lib/danger.mjs", `${spawnImport}export const run = () => execSync("git stash clear");\n`);
+  write("scripts/lib/danger.cjs", 'require("node:child_process").execSync("git push --force");\n');
+  write("scripts/lib/helper.ts", `${spawnImport}execSync("git clean -fdx");\n`);
+  write("scripts/main.mjs", 'import { run } from "./lib/danger.mjs";\nrun();\n');
+  write("scripts/main.cjs", 'require("./lib/danger.cjs");\n');
+  write("scripts/ts-entry.mts", 'import "./lib/helper.js";\n');
+  write("scripts/clean_all.py", "import helpers\nhelpers.go()\n");
+  write("scripts/helpers.py", "import os\n\ndef go():\n    os.system('git clean -fdx')\n");
+  write("scripts/app.mjs", "console.log('app');\n");
+  // npm/yarn/pnpm workspaces with a destructive script in a workspace package and root lifecycle hooks
+  write("mono/package.json", { name: "mono", workspaces: ["packages/*"], scripts: { prepare: "git push --force" } });
+  write("mono/packages/app/package.json", { name: "app", scripts: { nuke: "git reset --hard", build: "vite build" } });
+  write("pmono/package.json", { name: "pmono", scripts: {} });
+  write("pmono/pnpm-workspace.yaml", "packages:\n  - 'apps/*'\n");
+  write("pmono/apps/web/package.json", { name: "web", scripts: { nuke: "git stash clear" } });
+
+  const run = (tool_name, command, cwd = dir) => evaluatePreTool({ tool_name, tool_input: { command }, cwd });
+  const bash = (command, cwd) => ["Bash", command, cwd];
+  const pwsh = (command, cwd) => ["PowerShell", command, cwd];
+  const mono = path.join(dir, "mono");
+  const pmono = path.join(dir, "pmono");
+
+  const blockedCases = [
+    // Loop variables, arrays, functions, aliases
+    bash("for m in --soft --hard; do git reset $m; done"),
+    bash("for d in dist src; do rm -rf $d; done"),
+    bash('cmd=(git reset --hard); "${cmd[@]}"'),
+    bash('args=(reset); args+=(--hard); git "${args[@]}"'),
+    bash("f() { git reset --hard; }; f"),
+    bash("function wipe { rm -rf .git; }; wipe"),
+    bash("alias g=git; g push --force"),
+    pwsh("Set-Alias g git; g reset --hard"),
+    pwsh("$a = 'reset','--hard'; git @a"),
+    pwsh("$a = @('push','--force'); git $a"),
+    pwsh("foreach ($m in '--soft','--hard') { git reset $m }"),
+    pwsh("$m = '--hard'; & { git reset $m }"),
+    // Flags only known at runtime, and empty-variable root deletes
+    bash("git reset $MODE"),
+    bash("read -r m; git clean $m"),
+    bash('git stash "$ACTION"'),
+    bash("git commit $FLAGS -m wip"),
+    bash("git gc ${PRUNE}"),
+    bash("rm -rf $BUILD_DIR/"),
+    bash('rm -rf "$OUT"/*'),
+    pwsh('Remove-Item -Recurse -Force "$env:OUT/*"'),
+    // Backslash escapes after wrappers and in arguments
+    bash("sudo gi\\t reset --hard"),
+    bash("git reset --ha\\rd"),
+    // Commands built at runtime inside scripts
+    bash("node scripts/template.mjs"),
+    bash("node scripts/concat.mjs"),
+    bash("node scripts/argv.mjs"),
+    bash("python scripts/fstring.py"),
+    bash("node scripts/wipe-var.mjs"),
+    // Imported local modules and preloaded modules
+    bash("node scripts/main.mjs"),
+    bash("node scripts/main.cjs"),
+    bash("npx tsx scripts/ts-entry.mts"),
+    bash("tsx scripts/ts-entry.mts"),
+    bash("python3 scripts/clean_all.py"),
+    bash("node -r ./scripts/lib/danger.cjs scripts/app.mjs"),
+    bash("node --import=./scripts/lib/danger.mjs scripts/app.mjs"),
+    // Scripts written with Set-Content / Out-File / tee / copies, then run
+    pwsh("Set-Content x.ps1 'git reset --hard'; ./x.ps1"),
+    pwsh("Set-Content -Path x.ps1 -Value 'git push --force'; & ./x.ps1"),
+    pwsh("Add-Content -Path x.ps1 -Value 'git stash clear'; pwsh -File x.ps1"),
+    pwsh("'git reset --hard' | Out-File x.ps1; pwsh -File x.ps1"),
+    pwsh("'git stash clear' > x.ps1; .\\x.ps1"),
+    pwsh("Write-Output 'git push --force' | Set-Content x.ps1; .\\x.ps1"),
+    bash("echo 'git reset --hard' | tee x.sh && bash x.sh"),
+    bash("cp scripts/reset.sh /tmp/y.sh && bash /tmp/y.sh"),
+    pwsh("Copy-Item scripts/reset.sh -Destination y.sh; bash y.sh"),
+    // Workspace-scoped runs and directory options
+    bash("npm run nuke -w app", mono),
+    bash("npm run nuke --workspace=app", mono),
+    bash("npm run nuke -ws", mono),
+    bash("pnpm --filter app nuke", mono),
+    bash("pnpm -r nuke", mono),
+    bash("yarn workspace app nuke", mono),
+    bash("yarn workspaces foreach -A run nuke", mono),
+    bash("npm --prefix packages/app run nuke", mono),
+    bash("pnpm -C packages/app nuke", mono),
+    bash("cd packages/app && npm run nuke", mono),
+    bash("pnpm --filter web nuke", pmono),
+    // Install/pack lifecycle scripts of the root package
+    bash("npm install", mono),
+    bash("npm ci", mono),
+    bash("npm i lodash", mono),
+    bash("pnpm install", mono),
+    bash("yarn", mono),
+    bash("bun install", mono),
+    bash("npm pack", mono),
+  ];
+  const notBlocked = blockedCases.filter(([tool_name, command, cwd]) => !run(tool_name, command, cwd).blocked);
+  assert.deepEqual(notBlocked, [], "Expected these commands to be blocked");
+
+  const allowedCases = [
+    bash("git reset -- $file"),
+    bash('git commit -m "$msg"'),
+    bash('git commit -am "$MSG"'),
+    bash("git checkout $BRANCH"),
+    bash("git push origin $BRANCH"),
+    bash("git push -u origin $(git branch --show-current)"),
+    bash("git reset HEAD~1"),
+    bash("rm -rf $BUILD_DIR/dist"),
+    bash('rm -rf "${OUT:?}/"'),
+    bash("for f in a.ts b.ts; do git add $f; done"),
+    bash("f() { echo hi; }; f"),
+    bash("alias ll='ls -la'; ll"),
+    bash("ls src\\components"),
+    pwsh("foreach ($f in Get-ChildItem) { Write-Host $f }"),
+    pwsh("Set-Alias np npm; np test"),
+    pwsh("$a = 'status','--short'; git @a"),
+    pwsh("Set-Content notes.txt 'git reset --hard'"),
+    pwsh("Set-Content x.ps1 'git reset --hard'"),
+    pwsh("'hello' | Out-File notes.txt"),
+    bash("node scripts/safe.mjs"),
+    bash("node scripts/app.mjs"),
+    bash("npm run build -w app", mono),
+    bash("pnpm --filter web build", pmono),
+    bash("npm install", pmono),
+    bash("npm run build", path.join(mono, "packages", "app")),
+  ];
+  const notAllowed = allowedCases
+    .map(([tool_name, command, cwd]) => [tool_name, command, run(tool_name, command, cwd).reasons])
+    .filter(([, , reasons]) => reasons.length > 0);
+  assert.deepEqual(notAllowed, [], "Expected these commands to be allowed");
+});
