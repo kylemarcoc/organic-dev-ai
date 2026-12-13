@@ -11,12 +11,15 @@ import {
   evaluateStaticAnalysis,
   isAnalyzableFile,
   partitionTscDiagnostics,
+  resolveProjectTscInvocations,
+  resolveTscInvocation,
 } from "../.claude/hooks/post-edit-typecheck-lint.mjs";
 import {
   evaluatePreTool,
   isBlockedEnvPath,
   isLockfilePath,
 } from "../.claude/hooks/pre-tool-guard.mjs";
+import { buildSessionContext } from "../.claude/hooks/session-context.mjs";
 import { evaluateStopVerification } from "../.claude/hooks/stop-verify.mjs";
 import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
@@ -24,6 +27,7 @@ import { validateRepository } from "./validate-rules.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
+const SESSION_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "session-context.mjs");
 const PRE_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "pre-tool-guard.mjs");
 const POST_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "post-edit-guard.mjs");
 const STATIC_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "post-edit-typecheck-lint.mjs");
@@ -2418,4 +2422,330 @@ test("validate-rules validates .claude/agents/*.md metadata, index sync, and Sto
   const good = validateRepository(dir);
   assert.equal(good.ok, true, `Unexpected validator errors:\n${good.errors.join("\n")}`);
   assert.deepEqual(good.checkedAgents, [".claude/agents/my-reviewer.md"]);
+});
+
+// ============================================================================
+// Wave 1–4 Guardrail Tests: Hardening, Modern React 19/Security/A11y/Test Checks,
+// Vite Solution Tsconfig, SessionStart Context & New Templates
+// ============================================================================
+
+test("pre-tool-guard blocks refspec force-push, git restore, secret printenv, normalized deletes, wildcard .env globs, self-edits, and malformed JSON", () => {
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "git push origin +main" } }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "git restore src/App.tsx" } }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "git restore --staged src/App.tsx" } }).blocked,
+    false,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "printenv DATABASE_SECRET" } }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "printenv NODE_ENV" } }).blocked,
+    false,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "rm -rf ./src" } }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Bash", tool_input: { command: "Remove-Item -Rec -Fo ./.git" } }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Grep", tool_input: { glob: "*.env*" } }).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool({ tool_name: "Grep", tool_input: { glob: ".env.example" } }).blocked,
+    false,
+  );
+
+  // Opt-in guardrail self-protection
+  assert.equal(
+    evaluatePreTool(
+      { tool_name: "Edit", tool_input: { file_path: ".claude/hooks/pre-tool-guard.mjs" } },
+      { env: { GUARDRAIL_PROTECT_SELF: "1" } },
+    ).blocked,
+    true,
+  );
+  assert.equal(
+    evaluatePreTool(
+      { tool_name: "Edit", tool_input: { file_path: ".claude/hooks/pre-tool-guard.mjs" } },
+      { env: {} },
+    ).blocked,
+    false,
+  );
+
+  // Malformed stdin JSON fails closed (exit 2)
+  const malformed = spawnSync(process.execPath, [PRE_HOOK_PATH], {
+    input: "{not-json",
+    encoding: "utf8",
+  });
+  assert.equal(malformed.status, 2);
+});
+
+test("tokenizer and post-edit-guard handle string block-comment tokens, regex literals, @ts-nocheck, non-suppressible secrets, and .mts/.scss files", () => {
+  // `"/*"` inside a string must not mask out subsequent `@ts-nocheck` or `eval`
+  const stringCommentTrick = [
+    'const glob = "src/*";',
+    "const regex = /['\"`]/;",
+    "eval(userInput);",
+  ].join("\n");
+  const trickRes = evaluatePostEdit("src/util.mts", stringCommentTrick);
+  assert.equal(trickRes.skipped, false);
+  assert.ok(trickRes.blocking.some((f) => f.ruleId === "no-unsafe-dom-sink"));
+
+  // `@ts-nocheck` is Tier 1 blocked
+  const nocheckRes = evaluatePostEdit("src/legacy.ts", "// @ts-nocheck\nexport const x = 1;\n");
+  assert.ok(nocheckRes.blocking.some((f) => f.ruleId === "no-ts-ignore"));
+
+  // Hardcoded secrets cannot be suppressed via guardrail-ignore; expanded patterns caught
+  const secretAttempt = [
+    "// guardrail-ignore no-hardcoded-secrets: test fixture",
+    'const db = "postgres://admin:supersecret@db.internal:5432/app";',
+    'const slack = "xoxb-1234567890-abcdefghij";',
+  ].join("\n");
+  const secretRes = evaluatePostEdit("src/config.ts", secretAttempt);
+  assert.equal(secretRes.blocking.filter((f) => f.ruleId === "no-hardcoded-secrets").length, 2);
+
+  // `.scss` checked by CSS rules
+  const scssRes = evaluatePostEdit("src/styles/app.scss", ".btn { color: red !important; }\n");
+  assert.equal(scssRes.skipped, false);
+  assert.ok(scssRes.warnings.some((f) => f.ruleId === "no-css-important"));
+});
+
+test("post-edit-guard enforces modern React 19, security/auth, a11y, layout, erasableSyntaxOnly, UTC date, and test checks", () => {
+  // 1. React 19 `use(fetch(...))` Tier 1 block & `useFormStatus()` same-component warning
+  const react19Bad = [
+    'import { use, useEffect } from "react";',
+    'import { useFormStatus } from "react-dom";',
+    "export function Profile() {",
+    '  const data = use(fetch("/api/me"));',
+    "  const { pending } = useFormStatus();",
+    "  useEffect(() => {",
+    "    setTimeout(() => console.warn(data), 100);",
+    "  }, [data]);",
+    "  return <form><button type=\"submit\" disabled={pending}>Save</button></form>;",
+    "}",
+  ].join("\n");
+  const react19Res = evaluatePostEdit("src/features/profile/components/Profile.tsx", react19Bad);
+  assert.ok(react19Res.blocking.some((f) => f.ruleId === "no-react-use-uncached-promise"));
+  assert.ok(react19Res.warnings.some((f) => f.ruleId === "no-use-form-status-same-component"));
+  assert.ok(react19Res.warnings.some((f) => f.ruleId === "no-uncleaned-effect-resource"));
+
+  // Clean React 19 `use(cachedPromise)` + child `SubmitButton` using `useFormStatus()`
+  const react19Good = [
+    'import { use } from "react";',
+    'import { useFormStatus } from "react-dom";',
+    "function SubmitButton() {",
+    "  const { pending } = useFormStatus();",
+    '  return <button type="submit" disabled={pending}>Save</button>;',
+    "}",
+    "export function Profile({ userPromise }: { userPromise: Promise<string> }) {",
+    "  const name = use(userPromise);",
+    "  return <form><span>{name}</span><SubmitButton /></form>;",
+    "}",
+  ].join("\n");
+  const react19GoodRes = evaluatePostEdit("src/features/profile/components/Profile.tsx", react19Good);
+  assert.deepEqual(react19GoodRes.blocking, []);
+  assert.deepEqual(react19GoodRes.warnings, []);
+
+  // 2. Vite config empty envPrefix (Tier 1 block) & secret process.env (Tier 2 warn)
+  const viteBad = [
+    'import { defineConfig } from "vite";',
+    "export default defineConfig({",
+    '  envPrefix: "",',
+    "  define: { __SECRET__: JSON.stringify(process.env.API_SECRET) },",
+    "});",
+  ].join("\n");
+  const viteRes = evaluatePostEdit("vite.config.ts", viteBad);
+  assert.ok(viteRes.blocking.some((f) => f.ruleId === "no-unsafe-vite-config"));
+  assert.ok(viteRes.warnings.some((f) => f.ruleId === "no-unsafe-vite-config"));
+
+  // 3. Security/Auth: postMessage, window.open, open redirect
+  const secBad = [
+    'window.addEventListener("message", (event) => { handle(event.data); });',
+    'window.parent.postMessage({ ok: true }, "*");',
+    'window.open("https://example.com", "_blank");',
+    'navigate(searchParams.get("redirect") ?? "/");',
+  ].join("\n");
+  const secRes = evaluatePostEdit("src/features/auth/hooks/useAuth.ts", secBad);
+  assert.equal(secRes.warnings.filter((f) => f.ruleId === "no-unsafe-postmessage").length, 2);
+  assert.ok(secRes.warnings.some((f) => f.ruleId === "no-unsafe-window-open"));
+  assert.ok(secRes.warnings.some((f) => f.ruleId === "no-open-redirect-sink"));
+
+  // 4. Accessibility & Responsive Layout
+  const a11yLayoutBad = [
+    "export function Card({ onSelect }: { onSelect: () => void }) {",
+    "  return (",
+    '    <div className="min-h-screen w-screen z-[9999]">',
+    "      <div onClick={onSelect}>Click me</div>",
+    '      <img src="/logo.png" />',
+    "      <a onClick={onSelect}>Action</a>",
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const a11yRes = evaluatePostEdit("src/shared/ui/Card.tsx", a11yLayoutBad);
+  assert.ok(a11yRes.warnings.some((f) => f.ruleId === "no-clickable-non-interactive"));
+  assert.ok(a11yRes.warnings.some((f) => f.ruleId === "no-missing-img-alt"));
+  assert.ok(a11yRes.warnings.some((f) => f.ruleId === "no-anchor-without-href"));
+  assert.ok(a11yRes.warnings.some((f) => f.ruleId === "no-unstable-viewport-unit"));
+
+  // 5. TypeScript erasableSyntaxOnly & UTC date slice
+  const tsBad = [
+    "export enum Status { Open, Closed }",
+    "export const today = new Date().toISOString().slice(0, 10);",
+  ].join("\n");
+  const tsRes = evaluatePostEdit("src/shared/lib/status.ts", tsBad);
+  assert.ok(tsRes.warnings.some((f) => f.ruleId === "no-non-erasable-ts-syntax"));
+  assert.ok(tsRes.warnings.some((f) => f.ruleId === "no-utc-date-slice"));
+
+  // 6. TanStack Query server-to-state effect sync
+  const querySyncBad = [
+    'import { useEffect, useState } from "react";',
+    'import { useQuery } from "@tanstack/react-query";',
+    "export function Users() {",
+    '  const { data } = useQuery({ queryKey: ["users"], queryFn: () => Promise.resolve([]) });',
+    "  const [items, setItems] = useState([]);",
+    "  useEffect(() => {",
+    "    if (data) setItems(data);",
+    "  }, [data]);",
+    "  return <div>{items.length}</div>;",
+    "}",
+  ].join("\n");
+  const querySyncRes = evaluatePostEdit("src/features/users/components/Users.tsx", querySyncBad);
+  assert.ok(querySyncRes.warnings.some((f) => f.ruleId === "no-query-data-in-effect-state"));
+
+  // 7. Test-file checks: jest in vitest, container.querySelector, MSW server.listen()
+  const testBad = [
+    'import { describe, it, expect } from "vitest";',
+    'describe("demo", () => {',
+    '  it("works", () => {',
+    "    const spy = jest.fn();",
+    '    server.listen();',
+    '    const el = container.querySelector(".btn");',
+    "    expect(spy).toBeDefined();",
+    "    expect(el).toBeTruthy();",
+    "  });",
+    "});",
+  ].join("\n");
+  const testRes = evaluatePostEdit("src/features/demo/demo.test.tsx", testBad);
+  assert.ok(testRes.warnings.some((f) => f.ruleId === "no-jest-api-in-vitest"));
+  assert.ok(testRes.warnings.some((f) => f.ruleId === "no-fragile-test-selector"));
+  assert.ok(testRes.warnings.some((f) => f.ruleId === "no-msw-unhandled-default"));
+});
+
+test("resolveTscInvocation and stop-verify resolve Vite solution-style tsconfig references and run ESLint at Stop", (t) => {
+  const repoDir = makeTempDir(t, "organic-solution-tsconfig-");
+  const binDir = path.join(repoDir, "node_modules", "typescript", "bin");
+  const eslintBinDir = path.join(repoDir, "node_modules", "eslint", "bin");
+  fs.mkdirSync(binDir, { recursive: true });
+  fs.mkdirSync(eslintBinDir, { recursive: true });
+  fs.mkdirSync(path.join(repoDir, "src"), { recursive: true });
+
+  // Fake tsc that records which `-p` config it received and fails if `tsconfig.app.json` is checked
+  fs.writeFileSync(
+    path.join(binDir, "tsc"),
+    [
+      "const pIdx = process.argv.indexOf('-p');",
+      "const cfg = pIdx !== -1 ? process.argv[pIdx + 1] : '';",
+      "if (cfg.endsWith('tsconfig.app.json')) {",
+      "  console.log('src/App.tsx(1,1): error TS2322: Type string is not assignable to number.');",
+      "  process.exit(2);",
+      "}",
+      "process.exit(0);",
+    ].join("\n"),
+    "utf8",
+  );
+  // Fake eslint that fails with exit 1 on files containing `LINT_ERR`
+  fs.writeFileSync(
+    path.join(eslintBinDir, "eslint.js"),
+    [
+      "const fs = require('node:fs');",
+      "const files = process.argv.slice(2).filter((a) => !a.startsWith('-') && fs.existsSync(a));",
+      "for (const f of files) {",
+      "  if (fs.readFileSync(f, 'utf8').includes('LINT_ERR')) {",
+      "    console.log(f + ': error mock-lint');",
+      "    process.exit(1);",
+      "  }",
+      "}",
+      "process.exit(0);",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(repoDir, "eslint.config.mjs"), "export default [];\n", "utf8");
+  fs.writeFileSync(
+    path.join(repoDir, "tsconfig.json"),
+    JSON.stringify({
+      files: [],
+      references: [{ path: "./tsconfig.app.json" }, { path: "./tsconfig.node.json" }],
+    }),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(repoDir, "tsconfig.app.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+  fs.writeFileSync(path.join(repoDir, "tsconfig.node.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+  const appFile = path.join(repoDir, "src", "App.tsx");
+  const viteFile = path.join(repoDir, "vite.config.ts");
+  fs.writeFileSync(appFile, "export const x = 'LINT_ERR';\n", "utf8");
+  fs.writeFileSync(viteFile, "export default {};\n", "utf8");
+
+  const appInv = resolveTscInvocation(appFile, repoDir);
+  assert.ok(appInv?.tsconfigPath?.endsWith("tsconfig.app.json"));
+  const viteInv = resolveTscInvocation(viteFile, repoDir);
+  assert.ok(viteInv?.tsconfigPath?.endsWith("tsconfig.node.json"));
+
+  const projectInvs = resolveProjectTscInvocations(appFile, repoDir);
+  assert.equal(projectInvs.length, 2);
+
+  // Stop verification catches BOTH the tsconfig.app.json TS error AND the ESLint error
+  const stopRes = evaluateStopVerification(repoDir, { changedFiles: [appFile] });
+  assert.equal(stopRes.blocked, true);
+  assert.ok(stopRes.issues.some((i) => i.includes("tsconfig.app.json") && i.includes("TS2322")));
+  assert.ok(stopRes.issues.some((i) => i.includes("[eslint]") && i.includes("mock-lint")));
+});
+
+test("session-context emits a compact workspace snapshot on SessionStart and respects opt-out", (t) => {
+  const appDir = makeTempDir(t, "organic-session-ctx-");
+  fs.mkdirSync(path.join(appDir, "src", "features"), { recursive: true });
+  fs.mkdirSync(path.join(appDir, "src", "shared"), { recursive: true });
+  fs.writeFileSync(path.join(appDir, "pnpm-lock.yaml"), "lockfileVersion: '9.0'\n", "utf8");
+  fs.writeFileSync(
+    path.join(appDir, "package.json"),
+    JSON.stringify({
+      name: "demo-react-app",
+      scripts: { dev: "vite", typecheck: "tsc --noEmit", lint: "eslint .", test: "vitest run" },
+      dependencies: { react: "^19.1.0", "@tanstack/react-query": "^5.76.0", zod: "^4.0.0" },
+      devDependencies: { vite: "^6.3.0", typescript: "^5.8.0", vitest: "^3.1.0" },
+    }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(appDir, "tsconfig.json"),
+    JSON.stringify({ files: [], references: [{ path: "./tsconfig.app.json" }] }),
+    "utf8",
+  );
+
+  const ctx = buildSessionContext(appDir, { env: {} });
+  assert.ok(ctx);
+  assert.match(ctx, /demo-react-app/);
+  assert.match(ctx, /Package manager: pnpm/);
+  assert.match(ctx, /react@\^19\.1\.0/);
+  assert.match(ctx, /solution-style \(\.\/tsconfig\.app\.json\)/);
+  assert.match(ctx, /src\/features\/, src\/shared\//);
+
+  assert.equal(buildSessionContext(appDir, { env: { GUARDRAIL_SKIP_SESSION_CONTEXT: "1" } }), null);
+
+  const cli = runHookCli(SESSION_HOOK_PATH, { cwd: appDir }, { CLAUDE_PROJECT_DIR: appDir });
+  assert.equal(cli.status, 0);
+  const parsed = JSON.parse(cli.stdout.trim());
+  assert.equal(parsed.hookSpecificOutput.hookEventName, "SessionStart");
+  assert.match(parsed.hookSpecificOutput.additionalContext, /demo-react-app/);
 });

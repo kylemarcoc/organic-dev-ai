@@ -26,7 +26,7 @@ const AGENT_MAX_LINES = 150;
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SKILL_NAME_MAX_LEN = 64;
 const SKILL_DESC_MAX_LEN = 1024;
-const MATCHERLESS_HOOK_EVENTS = new Set(["Stop", "SubagentStop"]);
+const MATCHERLESS_HOOK_EVENTS = new Set(["SessionStart", "Stop", "SubagentStop"]);
 const ALLOWED_AGENT_FRONTMATTER_KEYS = new Set([
   "name",
   "description",
