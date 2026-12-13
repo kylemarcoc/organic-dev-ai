@@ -18,6 +18,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/typescript-javascript.md` | JS/TS & `tsconfig` | Strict typing, runtime validation, ESM/immutability, async & error handling |
 | `.claude/rules/react-vite.md` | React, hooks, Vite | Pure render, effect discipline, state flow, accessibility, Vite env & bundles |
 | `.claude/rules/tanstack-query.md` | React, hooks, query/API modules | Server state, `queryOptions` factories, v5 signatures, cancellation, invalidation |
+| `.claude/rules/react-hook-form.md` | React, hooks, form/schema modules | Zod resolver validation, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
 | `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Design tokens, static class names, `@layer` discipline, responsive & motion |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Client secret safety, XSS prevention, URL validation, auth storage, supply chain |
 | `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first assertions, accessible locators, determinism, test layering |
@@ -34,7 +35,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | Hook Script | Event | Enforces |
 | --- | --- | --- |
 | `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Hard-blocks (`exit 2`) destructive git commands and real `.env` access |
-| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered static checks: hard-blocks XSS sinks, secrets, `@ts-ignore`, `react-hooks/*` & `@tanstack/query/*` disable comments, `async` `useEffect`, TanStack Query v4 positional args, `waitForTimeout`; warns on `any`, empty `catch`, dynamic Tailwind classes, unsafe `_blank`, CSS `!important`, unscoped `invalidateQueries()`, architecture layer/cross-feature & intra-slice boundary violations |
+| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered static checks: hard-blocks XSS sinks, secrets, `@ts-ignore`, `react-hooks/*` & `@tanstack/query/*` disable comments, `async` `useEffect`, TanStack Query v4 positional args, React Hook Form v6 `ref={register}` & `useFieldArray` index keys, `waitForTimeout`; warns on `any`, empty `catch`, dynamic Tailwind classes, unsafe `_blank`, CSS `!important`, unscoped `invalidateQueries()`, unscoped RHF `watch()`, `useForm` missing `defaultValues`/`values`, inline RHF rules with `resolver`, architecture layer/cross-feature & intra-slice boundary violations |
 | `.claude/hooks/post-edit-typecheck-lint.mjs` | `PostToolUse` | Auto-detects local ESLint & `tsc --noEmit` in target repos (skips silently if uninstalled); hard-blocks (`exit 2`) on lint/type errors |
 
 Starter static-analysis configs for target repos live in `templates/` (`eslint.config.mjs`, `tsconfig.strict.json`) while keeping this kit zero-dependency.

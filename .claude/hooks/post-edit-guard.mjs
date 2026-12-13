@@ -167,6 +167,179 @@ const BARREL_INDEX_RE = /(?:^|\/)index\.(?:ts|tsx|js|jsx|mts|cts|mjs|cjs)$/i;
 const REACT_IMPORT_RE = /^react(?:-dom)?(?:\/|$)/;
 const WILDCARD_BARREL_RE = /\bexport\s+\*\s+from\s*["'][^"']+["']/;
 const RAW_FETCH_CALL_RE = /(?:^|[^\w$.])fetch\s*\(|\b(?:window|globalThis)\.fetch\s*\(/;
+const RHF_INLINE_VALIDATION_RULE_RE =
+  /\b(?:required|min|max|minLength|maxLength|pattern|validate)\s*:/;
+
+/**
+ * Scans forward from `openIdx` (which must point at `(`, `{`, or `[`) to find the matching
+ * closing delimiter while respecting quoted string literals. Returns `-1` if unbalanced.
+ * @param {string} text
+ * @param {number} openIdx
+ * @param {string} openChar
+ * @param {string} closeChar
+ * @returns {number}
+ */
+function findMatchingDelimiter(text, openIdx, openChar, closeChar) {
+  let depth = 0;
+  let quote = null;
+  for (let i = openIdx; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < text.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) {
+        return i;
+      }
+    }
+  }
+  return -1;
+}
+
+/**
+ * Checks whether a `useFieldArray` `fields.map((field, index) => ...)` block uses its array
+ * `index` parameter as the root JSX `key={index}` prop. Returns the offending line index or `-1`.
+ * @param {string[]} codeLines
+ * @param {number} startIdx
+ * @returns {number}
+ */
+function findRhfFieldArrayIndexKeyLine(codeLines, startIdx) {
+  const mapMatch = codeLines[startIdx].match(/\bfields\.map\s*\(\s*\(\s*[^,)]+,\s*(\w+)\s*\)/);
+  if (!mapMatch) return -1;
+
+  const indexIdent = mapMatch[1];
+  const mapEndCol = (mapMatch.index ?? 0) + mapMatch[0].length;
+  const maxLine = Math.min(codeLines.length - 1, startIdx + 5);
+
+  for (let idx = startIdx; idx <= maxLine; idx += 1) {
+    const slice = idx === startIdx ? codeLines[idx].slice(mapEndCol) : codeLines[idx];
+    const keyMatch = slice.match(/\bkey\s*=\s*\{([^}]+)\}/);
+    if (!keyMatch) continue;
+    return keyMatch[1].trim() === indexIdent ? idx : -1;
+  }
+  return -1;
+}
+
+/**
+ * Checks whether a `useForm(...)` invocation starting on `startIdx` omits both `defaultValues`
+ * and `values` (skipping non-call references, variable configs, and object spreads).
+ * @param {string[]} codeLines
+ * @param {number} startIdx
+ * @returns {boolean}
+ */
+function isUseFormMissingDefaults(codeLines, startIdx) {
+  const line = codeLines[startIdx];
+  const callRe = /(?<![.\w$])useForm\b/g;
+
+  for (const match of line.matchAll(callRe)) {
+    const pos = match.index ?? 0;
+    const before = line.slice(0, pos);
+    if (/\bfunction\s+$/.test(before) || /\b(?:import|export)\b/.test(before)) {
+      continue;
+    }
+
+    const windowText = [
+      line.slice(pos + "useForm".length),
+      ...codeLines.slice(startIdx + 1, Math.min(codeLines.length, startIdx + 20)),
+    ].join("\n");
+
+    let cursor = 0;
+    while (cursor < windowText.length && /\s/.test(windowText[cursor])) cursor += 1;
+
+    // Skip optional TypeScript generic type arguments: useForm<FormInput, ...>(...)
+    if (windowText[cursor] === "<") {
+      let angleDepth = 0;
+      let quote = null;
+      while (cursor < windowText.length) {
+        const ch = windowText[cursor];
+        if (quote) {
+          if (ch === "\\" && cursor + 1 < windowText.length) {
+            cursor += 2;
+            continue;
+          }
+          if (ch === quote) quote = null;
+        } else if (ch === '"' || ch === "'" || ch === "`") {
+          quote = ch;
+        } else if (ch === "<") {
+          angleDepth += 1;
+        } else if (ch === ">" && windowText[cursor - 1] !== "=") {
+          angleDepth -= 1;
+          if (angleDepth === 0) {
+            cursor += 1;
+            break;
+          }
+        }
+        cursor += 1;
+      }
+      while (cursor < windowText.length && /\s/.test(windowText[cursor])) cursor += 1;
+    }
+
+    if (windowText[cursor] !== "(") {
+      continue;
+    }
+
+    const closeParen = findMatchingDelimiter(windowText, cursor, "(", ")");
+    if (closeParen === -1) {
+      continue;
+    }
+
+    const args = windowText.slice(cursor + 1, closeParen).trim();
+    if (!args) {
+      return true;
+    }
+
+    if (args.startsWith("{") && args.endsWith("}")) {
+      if (/(?:^|[{,\s])\.\.\./.test(args)) {
+        continue;
+      }
+      if (!/(?:^|[{,\s])(?:defaultValues|values)(?:\s*[:,}]|\s*$)/.test(args)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Checks whether a `register(name, { ... })` call on `startIdx` passes inline validation rules
+ * (`required`, `min`, `max`, `minLength`, `maxLength`, `pattern`, `validate`).
+ * @param {string[]} codeLines
+ * @param {number} startIdx
+ * @returns {boolean}
+ */
+function hasRhfInlineValidationRules(codeLines, startIdx) {
+  const line = codeLines[startIdx];
+  const regRe =
+    /(?:(?:^|\.\.\.|[^\w$.])register|\b(?:form|methods)\.register)\s*\(\s*[^,)]+,\s*\{/g;
+
+  for (const match of line.matchAll(regRe)) {
+    const braceStartInLine = (match.index ?? 0) + match[0].length - 1;
+    const windowText = [
+      line.slice(braceStartInLine),
+      ...codeLines.slice(startIdx + 1, Math.min(codeLines.length, startIdx + 12)),
+    ].join("\n");
+    const closeBrace = findMatchingDelimiter(windowText, 0, "{", "}");
+    const optionsSlice = closeBrace === -1 ? windowText : windowText.slice(0, closeBrace + 1);
+    if (RHF_INLINE_VALIDATION_RULE_RE.test(optionsSlice)) {
+      return true;
+    }
+  }
+
+  return false;
+}
 
 /**
  * Detects whether a normalized file path lives inside a feature-first `src/shared/` or
@@ -292,6 +465,8 @@ export function evaluatePostEdit(filePath, content) {
   const isEnvTemplate = ENV_TEMPLATE_RE.test(normalized);
   const isTestFile = isJsTs && TEST_FILE_RE.test(normalized);
   const usesTanStackQuery = isJsTs && /@tanstack\/(?:react-)?query\b/.test(content);
+  const usesReactHookForm = isJsTs && /["']react-hook-form["']/.test(content);
+  const usesRhfFieldArray = usesReactHookForm && /\buseFieldArray\b/.test(content);
   const featureLayer = isJsTs && !isTestFile ? detectFeatureLayer(normalized) : null;
 
   if (!isJsTs && !isHtml && !isCss && !isEnvTemplate) {
@@ -300,6 +475,9 @@ export function evaluatePostEdit(filePath, content) {
 
   const lines = content.split(/\r?\n/);
   const maskedLines = maskBlockComments(lines, isHtml);
+  const codeLines = isJsTs ? maskedLines.map((line) => stripInlineLineComment(line)) : maskedLines;
+  const usesRhfResolver =
+    usesReactHookForm && codeLines.some((line) => /\bresolver\s*:/.test(line));
 
   const blocking = [];
   const warnings = [];
@@ -325,8 +503,7 @@ export function evaluatePostEdit(filePath, content) {
 
   for (let i = 0; i < lines.length; i += 1) {
     const rawLine = lines[i];
-    const blockFree = maskedLines[i];
-    const codeLine = isJsTs ? stripInlineLineComment(blockFree) : blockFree;
+    const codeLine = codeLines[i];
 
     // --- Tier 1: Blocking ---
 
@@ -415,6 +592,36 @@ export function evaluatePostEdit(filePath, content) {
         "Positional array arguments were removed in TanStack Query v5.",
         "Use the single-object v5 signature (e.g., `useQuery({ queryKey: [...], queryFn })` or `invalidateQueries({ queryKey: [...] })`).",
       );
+    }
+
+    // 4c. no-rhf-v6-ref-register
+    if (
+      usesReactHookForm &&
+      /\bref\s*=\s*\{\s*(?:(?:form|methods)\.)?register(?:\s*\([^)]*\))?\s*\}/.test(codeLine)
+    ) {
+      record(
+        "block",
+        "no-rhf-v6-ref-register",
+        "react-hook-form.md",
+        i,
+        "Passing `ref={register}` was removed in React Hook Form v7.",
+        'Spread `{...register("fieldName")}` on native inputs, or use `<Controller>` for custom controlled components.',
+      );
+    }
+
+    // 4d. no-rhf-field-array-index-key
+    if (usesRhfFieldArray) {
+      const indexKeyLine = findRhfFieldArrayIndexKeyLine(codeLines, i);
+      if (indexKeyLine !== -1) {
+        record(
+          "block",
+          "no-rhf-field-array-index-key",
+          "react-hook-form.md",
+          indexKeyLine,
+          "Using the array `index` as `key` in a `useFieldArray` list corrupts field state on insert, remove, or reorder.",
+          "Use React Hook Form's generated `key={field.id}` on each rendered field-array item.",
+        );
+      }
     }
 
     // 5. no-unsafe-dom-sink
@@ -578,6 +785,48 @@ export function evaluatePostEdit(filePath, content) {
         i,
         "Calling `invalidateQueries()` with no filter invalidates and refetches the entire query cache.",
         "Pass a targeted `{ queryKey: [...] }` filter, or document intentional full-cache invalidation with `guardrail-ignore`.",
+      );
+    }
+
+    // 12b. no-unscoped-rhf-watch
+    if (
+      usesReactHookForm &&
+      /(?:(?:^|\.\.\.|[^\w$.])watch\s*\(\s*\)|\b(?:form|methods)\.watch\s*\(\s*\))/.test(
+        codeLine,
+      ) &&
+      !/\bfunction\s+watch\s*\(/.test(codeLine)
+    ) {
+      record(
+        "warn",
+        "no-unscoped-rhf-watch",
+        "react-hook-form.md",
+        i,
+        "Calling `watch()` with no arguments subscribes the entire component to every field change.",
+        "Use `useWatch({ control, name })` in an isolated child component, or `getValues()` for one-off reads.",
+      );
+    }
+
+    // 12c. no-rhf-missing-default-values
+    if (usesReactHookForm && isUseFormMissingDefaults(codeLines, i)) {
+      record(
+        "warn",
+        "no-rhf-missing-default-values",
+        "react-hook-form.md",
+        i,
+        "`useForm(...)` called without `defaultValues` (or reactive `values`).",
+        "Provide typed `defaultValues` (or `values` for server-backed forms) to avoid uncontrolled-to-controlled warnings and broken `isDirty`/`reset()`.",
+      );
+    }
+
+    // 12d. no-rhf-inline-rules-with-resolver
+    if (usesRhfResolver && hasRhfInlineValidationRules(codeLines, i)) {
+      record(
+        "warn",
+        "no-rhf-inline-rules-with-resolver",
+        "react-hook-form.md",
+        i,
+        "Inline validation rules on `register(...)` are ignored by React Hook Form when a schema `resolver` is configured.",
+        "Define validation constraints in the Zod schema passed to `zodResolver(...)`; keep only non-validation options like `valueAsNumber` or `disabled` in `register()`.",
       );
     }
 

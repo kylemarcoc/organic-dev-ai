@@ -244,6 +244,138 @@ test("post-edit-guard Tier 1 rules block high-confidence security and correctnes
   );
 });
 
+test("post-edit-guard enforces React Hook Form Tier 1 blocks and Tier 2 warnings accurately", () => {
+  // Tier 1: removed v6 ref={register} and useFieldArray key={index}
+  const badRhfBlocking = [
+    'import { useFieldArray, useForm } from "react-hook-form";',
+    "export function OrderForm() {",
+    "  const form = useForm({ defaultValues: { email: '', items: [{ name: '' }] } });",
+    "  const { register, control } = form;",
+    '  const { fields } = useFieldArray({ control, name: "items" });',
+    "  return (",
+    "    <form>",
+    '      <input name="email" ref={register} />',
+    '      <input name="code" ref={form.register({ required: true })} />',
+    "      {fields.map((field, index) => (",
+    "        <div key={index}>",
+    "          <input {...register(`items.${index}.name`)} />",
+    "        </div>",
+    "      ))}",
+    "    </form>",
+    "  );",
+    "}",
+  ].join("\n");
+  const blockRes = evaluatePostEdit("src/OrderForm.tsx", badRhfBlocking);
+  assert.deepEqual(
+    blockRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-rhf-v6-ref-register", line: 8 },
+      { ruleId: "no-rhf-v6-ref-register", line: 9 },
+      { ruleId: "no-rhf-field-array-index-key", line: 11 },
+    ],
+  );
+  assert.equal(blockRes.warnings.length, 0);
+
+  // Tier 2: unscoped watch(), missing defaultValues/values, inline rules with resolver
+  const badRhfWarnings = [
+    'import { useForm } from "react-hook-form";',
+    'import { zodResolver } from "@hookform/resolvers/zod";',
+    "export function LoginForm() {",
+    "  const form = useForm<LoginInput>({",
+    "    resolver: zodResolver(loginSchema),",
+    "  });",
+    "  const bare = useForm();",
+    "  const all = form.watch();",
+    "  const { register, watch } = form;",
+    "  const everything = watch();",
+    "  return (",
+    "    <form>",
+    '      <input {...register("email", { required: "Required" })} />',
+    '      <input {...register("age", { valueAsNumber: true })} />',
+    '      <input {...register("bio", {',
+    "        maxLength: 200,",
+    "      })} />",
+    "    </form>",
+    "  );",
+    "}",
+  ].join("\n");
+  const warnRes = evaluatePostEdit("src/LoginForm.tsx", badRhfWarnings);
+  assert.equal(warnRes.blocking.length, 0);
+  assert.deepEqual(
+    warnRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-rhf-missing-default-values", line: 4 },
+      { ruleId: "no-rhf-missing-default-values", line: 7 },
+      { ruleId: "no-unscoped-rhf-watch", line: 8 },
+      { ruleId: "no-unscoped-rhf-watch", line: 10 },
+      { ruleId: "no-rhf-inline-rules-with-resolver", line: 13 },
+      { ruleId: "no-rhf-inline-rules-with-resolver", line: 15 },
+    ],
+  );
+
+  // Valid modern React Hook Form usage should emit zero blocks and zero warnings
+  const validRhf = [
+    'import { useFieldArray, useForm, useWatch } from "react-hook-form";',
+    'import { zodResolver } from "@hookform/resolvers/zod";',
+    "export function ProfileForm({ serverValues, sharedOpts }: Props) {",
+    "  const form = useForm<ProfileInput>({",
+    "    resolver: zodResolver(profileSchema),",
+    "    values: serverValues,",
+    "  });",
+    "  const fromShared = useForm(sharedOpts);",
+    "  const fromSpread = useForm({ ...sharedOpts, mode: 'onBlur' });",
+    '  const { fields } = useFieldArray({ control: form.control, name: "tags" });',
+    '  const email = useWatch({ control: form.control, name: "email" });',
+    '  const scopedWatch = form.watch("email");',
+    "  const sub = form.watch((data) => console.log(data));",
+    '  const { ref, ...nameField } = form.register("name");',
+    "  return (",
+    "    <form>",
+    "      <input ref={ref} {...nameField} />",
+    '      <input {...form.register("age", { valueAsNumber: true, disabled: false })} />',
+    "      {fields.map((field, index) => (",
+    "        <div key={field.id}>",
+    "          {badges.map((badge, index) => <span key={index}>{badge}</span>)}",
+    "        </div>",
+    "      ))}",
+    "    </form>",
+    "  );",
+    "}",
+  ].join("\n");
+  const validRes = evaluatePostEdit("src/ProfileForm.tsx", validRhf);
+  assert.equal(validRes.blocking.length, 0);
+  assert.equal(validRes.warnings.length, 0);
+
+  // Inline register validation rules without a resolver are allowed
+  const noResolverRhf = [
+    'import { useForm } from "react-hook-form";',
+    "export function QuickForm() {",
+    "  const { register } = useForm({ defaultValues: { title: '' } });",
+    '  return <input {...register("title", { required: true })} />;',
+    "}",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/QuickForm.tsx", noResolverRhf).warnings.length, 0);
+
+  // Escape hatch works and non-RHF files stay unaffected
+  const ignoredRhf = [
+    'import { useForm } from "react-hook-form";',
+    "// guardrail-ignore no-rhf-missing-default-values: populated asynchronously by parent",
+    "const { watch } = useForm();",
+    "// guardrail-ignore no-unscoped-rhf-watch: live JSON preview needs all form fields",
+    "const preview = watch();",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/PreviewForm.tsx", ignoredRhf).warnings.length, 0);
+
+  const nonRhfFile = [
+    "const { register, watch } = useForm();",
+    "const all = watch();",
+    "<input ref={register} />",
+  ].join("\n");
+  const nonRhfRes = evaluatePostEdit("src/customForm.tsx", nonRhfFile);
+  assert.equal(nonRhfRes.blocking.length, 0);
+  assert.equal(nonRhfRes.warnings.length, 0);
+});
+
 test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
   const tsWithWarnings = [
     "export function parse(input: any) {",
@@ -730,8 +862,9 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 8);
+  assert.ok(result.checkedRules.length >= 9);
   assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/react-hook-form.md"));
   assert.ok(result.checkedSkills.length >= 2);
   assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));
   assert.ok(result.checkedSkills.includes(".claude/skills/add-feature/SKILL.md"));
