@@ -2,8 +2,9 @@
  * Drop-in ESLint 9+ Flat Config template for React + Vite + TypeScript + Vitest/Playwright.
  *
  * Deterministically enforces rules from `.claude/rules/` that regex hooks cannot verify:
- * - TypeScript strictness, `import type`, no floating promises, no `any`, no `!` assertions
+ * - TypeScript strictness, `import type`, no floating promises, no `any`, no `!` assertions, no deprecated imports
  * - React Rules of Hooks & `exhaustive-deps`
+ * - Optional TanStack Query (`@tanstack/eslint-plugin-query`) key/client rules
  * - JSX Accessibility (`jsx-a11y`) baseline
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`)
  *
@@ -19,6 +20,23 @@ import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
+
+// Shared list of explicitly banned deprecated packages/paths.
+// Extend `paths` and `patterns` with your project's legacy modules.
+const restrictedImports = {
+  paths: [
+    {
+      name: "moment",
+      message: "Deprecated: use date-fns, dayjs, or Temporal instead.",
+    },
+  ],
+  patterns: [
+    {
+      group: ["**/legacy/*", "@/deprecated/*"],
+      message: "Do not import from deprecated internal modules.",
+    },
+  ],
+};
 
 export default tseslint.config(
   {
@@ -52,6 +70,9 @@ export default tseslint.config(
       "@typescript-eslint/no-non-null-assertion": "error",
       "@typescript-eslint/no-floating-promises": "error",
       "@typescript-eslint/only-throw-error": "error",
+      "@typescript-eslint/no-deprecated": "error",
+      "no-restricted-imports": "off",
+      "@typescript-eslint/no-restricted-imports": ["error", restrictedImports],
       "@typescript-eslint/consistent-type-imports": [
         "error",
         { prefer: "type-imports", fixStyle: "inline-type-imports" },
@@ -67,6 +88,7 @@ export default tseslint.config(
       ],
       "no-empty": ["error", { allowEmptyCatch: false }],
       "prefer-const": "error",
+      "no-restricted-imports": ["error", restrictedImports],
 
       // Frontend Security (.claude/rules/security.md)
       "no-eval": "error",
@@ -90,6 +112,7 @@ export default tseslint.config(
     rules: {
       "no-empty": ["error", { allowEmptyCatch: false }],
       "prefer-const": "error",
+      "no-restricted-imports": ["error", restrictedImports],
       "no-eval": "error",
       "no-implied-eval": "error",
       "no-new-func": "error",
@@ -110,6 +133,11 @@ export default tseslint.config(
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
     },
   },
+
+  // Optional: TanStack Query ESLint rules (.claude/rules/tanstack-query.md)
+  // Install with: npm i -D @tanstack/eslint-plugin-query
+  // Then import `pluginQuery from "@tanstack/eslint-plugin-query"` and uncomment:
+  // ...pluginQuery.configs["flat/recommended"],
 
   // Test files: keep safety rules active while allowing ergonomic test assertions
   {

@@ -189,6 +189,7 @@ export function evaluatePostEdit(filePath, content) {
   const isCss = CSS_RE.test(normalized);
   const isEnvTemplate = ENV_TEMPLATE_RE.test(normalized);
   const isTestFile = isJsTs && TEST_FILE_RE.test(normalized);
+  const usesTanStackQuery = isJsTs && /@tanstack\/(?:react-)?query\b/.test(content);
 
   if (!isJsTs && !isHtml && !isCss && !isEnvTemplate) {
     return { skipped: true, skipReason: "unsupported-extension", blocking: [], warnings: [] };
@@ -267,6 +268,21 @@ export function evaluatePostEdit(filePath, content) {
       );
     }
 
+    // 3b. no-disable-tanstack-query (checks raw line because ESLint disable directives live in comments)
+    if (
+      isJsTs &&
+      /(?:\/\/|\/\*)\s*eslint-disable(?:-(?:next-)?line)?\b[^\r\n]*@tanstack\/query\//.test(rawLine)
+    ) {
+      record(
+        "block",
+        "no-disable-tanstack-query",
+        "tanstack-query.md",
+        i,
+        "Disabling `@tanstack/query/*` ESLint rules hides stale query keys or unstable client bugs.",
+        "Fix the query key dependencies or QueryClient initialization instead of disabling `@tanstack/query/*`.",
+      );
+    }
+
     if (!codeLine.trim()) {
       continue;
     }
@@ -280,6 +296,21 @@ export function evaluatePostEdit(filePath, content) {
         i,
         "Passing an `async` callback directly to `useEffect`/`useLayoutEffect` returns a Promise instead of a cleanup function.",
         "Define and invoke an async helper inside the effect body, and cancel in-flight work in the cleanup function.",
+      );
+    }
+
+    // 4b. no-tanstack-v4-positional-args
+    if (
+      usesTanStackQuery &&
+      /(?:\buse(?:Suspense)?(?:Infinite)?Query\s*\(\s*\[|\binvalidateQueries\s*\(\s*\[)/.test(codeLine)
+    ) {
+      record(
+        "block",
+        "no-tanstack-v4-positional-args",
+        "tanstack-query.md",
+        i,
+        "Positional array arguments were removed in TanStack Query v5.",
+        "Use the single-object v5 signature (e.g., `useQuery({ queryKey: [...], queryFn })` or `invalidateQueries({ queryKey: [...] })`).",
       );
     }
 
@@ -432,6 +463,18 @@ export function evaluatePostEdit(filePath, content) {
         i,
         "Arbitrary `setTimeout` sleep detected in test file.",
         "Use fake timers or deterministic async assertions (`findBy*`, `waitFor`) instead.",
+      );
+    }
+
+    // 12. no-unscoped-invalidate-queries
+    if (usesTanStackQuery && /\.invalidateQueries\s*\(\s*\)/.test(codeLine)) {
+      record(
+        "warn",
+        "no-unscoped-invalidate-queries",
+        "tanstack-query.md",
+        i,
+        "Calling `invalidateQueries()` with no filter invalidates and refetches the entire query cache.",
+        "Pass a targeted `{ queryKey: [...] }` filter, or document intentional full-cache invalidation with `guardrail-ignore`.",
       );
     }
   }

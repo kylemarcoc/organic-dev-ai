@@ -205,6 +205,43 @@ test("post-edit-guard Tier 1 rules block high-confidence security and correctnes
     "// eslint-disable-next-line react-hooks/exhaustive-deps",
   ].join("\n");
   assert.equal(evaluatePostEdit("src/Panel.tsx", validReactHooks).blocking.length, 0);
+
+  // TanStack Query Tier 1 guardrails: no-disable-tanstack-query & no-tanstack-v4-positional-args
+  const badTanStackQuery = [
+    'import { useQuery, useQueryClient } from "@tanstack/react-query";',
+    "export function useUsers() {",
+    "  const qc = useQueryClient();",
+    "  // eslint-disable-next-line @tanstack/query/exhaustive-deps",
+    "  const q = useQuery(['users'], fetchUsers);",
+    "  void qc.invalidateQueries(['users']);",
+    "  return q;",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/useUsers.ts", badTanStackQuery).blocking.map((f) => f.ruleId),
+    [
+      "no-disable-tanstack-query",
+      "no-tanstack-v4-positional-args",
+      "no-tanstack-v4-positional-args",
+    ],
+  );
+
+  // Valid v5 TanStack Query usage and non-TanStack files should not trigger
+  const validTanStackQuery = [
+    'import { useQuery, useQueryClient } from "@tanstack/react-query";',
+    "export function useUsers() {",
+    "  const qc = useQueryClient();",
+    "  const q = useQuery({ queryKey: ['users'], queryFn: ({ signal }) => fetchUsers(signal) });",
+    "  void qc.invalidateQueries({ queryKey: ['users'] });",
+    "  return q;",
+    "}",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/useUsers.ts", validTanStackQuery).blocking.length, 0);
+  assert.equal(evaluatePostEdit("src/useUsers.ts", validTanStackQuery).warnings.length, 0);
+  assert.equal(
+    evaluatePostEdit("src/custom.ts", "const x = useQuery(['local'], fn);").blocking.length,
+    0,
+  );
 });
 
 test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
@@ -255,6 +292,18 @@ test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
   assert.deepEqual(
     testSleepRes.warnings.map((f) => f.ruleId),
     ["no-test-sleep"],
+  );
+
+  const unscopedInvalidate = [
+    'import { useQueryClient } from "@tanstack/react-query";',
+    "export function useReset() {",
+    "  const qc = useQueryClient();",
+    "  return () => qc.invalidateQueries();",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/useReset.ts", unscopedInvalidate).warnings.map((f) => f.ruleId),
+    ["no-unscoped-invalidate-queries"],
   );
 });
 
@@ -485,7 +534,7 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 6);
+  assert.ok(result.checkedRules.length >= 7);
   assert.ok(result.checkedHooks.length >= 3);
   assert.ok(result.checkedTemplates.length >= 2);
 });
