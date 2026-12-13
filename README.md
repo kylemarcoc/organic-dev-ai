@@ -25,6 +25,7 @@ organic-dev-ai/
 │   │   ├── zod.md                           # Scoped to schema, API, config, and form modules
 │   │   ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
 │   │   ├── security.md                      # Scoped to app code, HTML, config, deps, env
+│   │   ├── performance.md                   # Scoped to app code, CSS, HTML, Vite config
 │   │   └── testing.md                       # Scoped to Vitest & Playwright test files
 │   └── skills/
 │       ├── scaffold-react-app/

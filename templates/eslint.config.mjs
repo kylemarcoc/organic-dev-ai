@@ -8,6 +8,7 @@
  * - Optional TanStack Query (`@tanstack/eslint-plugin-query`) key/client rules
  * - JSX Accessibility (`jsx-a11y`) baseline
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`)
+ * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`)
  *
  * Install in your target project:
  *   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y
@@ -29,6 +30,11 @@ const restrictedImports = {
     {
       name: "moment",
       message: "Deprecated: use date-fns, dayjs, or Temporal instead.",
+    },
+    {
+      name: "lodash",
+      message:
+        "Performance: root `lodash` hinders tree-shaking; use native JS/TS, `lodash-es`, or subpath imports (`lodash/<fn>`).",
     },
   ],
   patterns: [

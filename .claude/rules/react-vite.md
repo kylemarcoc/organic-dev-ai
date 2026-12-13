@@ -31,4 +31,3 @@ paths:
 ## Vite Hygiene
 - Access client config exclusively via `import.meta.env.VITE_*` and validate required values at startup.
 - Lazy-load heavy routes or infrequently used views with `React.lazy` + `Suspense` and an explicit error/fallback boundary.
-- Avoid importing entire icon or utility packages; use tree-shakable named or subpath imports.
