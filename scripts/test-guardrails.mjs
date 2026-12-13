@@ -736,6 +736,236 @@ test("post-edit-guard honors guardrail-ignore only when a reason is provided and
   assert.equal(skippedSelf.skipped, true);
 });
 
+test("post-edit-guard blocks circular runtime dependencies across relative, alias, ESM .js, and index imports", (t) => {
+  const dir = makeTempDir(t, "organic-cycles-");
+  const srcDir = path.join(dir, "src");
+  const barrelDir = path.join(srcDir, "barrel");
+  const customDir = path.join(srcDir, "custom");
+  fs.mkdirSync(barrelDir, { recursive: true });
+  fs.mkdirSync(customDir, { recursive: true });
+
+  // tsconfig.json with JSONC comments, trailing comma, and custom ~/* alias alongside @/*
+  fs.writeFileSync(
+    path.join(dir, "tsconfig.json"),
+    [
+      "{",
+      "  // Path aliases used by circular-dependency resolver",
+      '  "compilerOptions": {',
+      '    "paths": {',
+      '      "@/*": ["./src/*"],',
+      '      "~/*": ["./src/custom/*"],',
+      "    },",
+      "  },",
+      "}",
+    ].join("\n"),
+    "utf8",
+  );
+
+  // 1. Direct 2-file cycle (a.ts <-> b.ts)
+  const aPath = path.join(srcDir, "a.ts");
+  const bPath = path.join(srcDir, "b.ts");
+  fs.writeFileSync(aPath, 'import { b } from "./b";\nexport const a = () => b();\n', "utf8");
+  fs.writeFileSync(bPath, 'import { a } from "./a";\nexport const b = () => a();\n', "utf8");
+
+  const directRes = evaluatePostEdit(aPath, fs.readFileSync(aPath, "utf8"));
+  assert.deepEqual(
+    directRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [{ ruleId: "no-circular-dependency", line: 1 }],
+  );
+  assert.match(directRes.blocking[0].message, /src\/a\.ts -> src\/b\.ts -> src\/a\.ts/);
+
+  // 2. Multi-hop 3-file cycle (m1 -> m2 -> m3 -> m1)
+  const m1 = path.join(srcDir, "m1.ts");
+  const m2 = path.join(srcDir, "m2.ts");
+  const m3 = path.join(srcDir, "m3.ts");
+  fs.writeFileSync(m1, 'import { two } from "./m2";\nexport const one = two;\n', "utf8");
+  fs.writeFileSync(m2, 'import { three } from "./m3";\nexport const two = three;\n', "utf8");
+  fs.writeFileSync(m3, 'import { one } from "./m1";\nexport const three = one;\n', "utf8");
+
+  const multiHopRes = evaluatePostEdit(m1, fs.readFileSync(m1, "utf8"));
+  assert.deepEqual(
+    multiHopRes.blocking.map((f) => f.ruleId),
+    ["no-circular-dependency"],
+  );
+  assert.match(
+    multiHopRes.blocking[0].message,
+    /src\/m1\.ts -> src\/m2\.ts -> src\/m3\.ts -> src\/m1\.ts/,
+  );
+
+  // 3. Self-import
+  const selfPath = path.join(srcDir, "self.ts");
+  const selfRes = evaluatePostEdit(selfPath, 'import { selfVal } from "./self";\nexport const selfVal = 1;\n');
+  assert.deepEqual(
+    selfRes.blocking.map((f) => f.ruleId),
+    ["no-circular-dependency"],
+  );
+
+  // 4. @/ and custom tsconfig ~/* aliases
+  const aliasA = path.join(customDir, "aliasA.ts");
+  const aliasB = path.join(customDir, "aliasB.ts");
+  fs.writeFileSync(aliasA, 'import { b } from "~/aliasB";\nexport const a = b;\n', "utf8");
+  fs.writeFileSync(aliasB, 'import { a } from "@/custom/aliasA";\nexport const b = a;\n', "utf8");
+  assert.deepEqual(
+    evaluatePostEdit(aliasA, fs.readFileSync(aliasA, "utf8")).blocking.map((f) => f.ruleId),
+    ["no-circular-dependency"],
+  );
+
+  // 5. TypeScript ESM `.js` specifier mapping to `.ts` file + mixed `{ type Foo, bar }` runtime import
+  const esmA = path.join(srcDir, "esmA.ts");
+  const esmB = path.join(srcDir, "esmB.ts");
+  fs.writeFileSync(
+    esmA,
+    'import { type BType, bVal } from "./esmB.js";\nexport type AType = BType;\nexport const aVal = bVal;\n',
+    "utf8",
+  );
+  fs.writeFileSync(
+    esmB,
+    'import { aVal } from "./esmA.js";\nexport type BType = string;\nexport const bVal = aVal;\n',
+    "utf8",
+  );
+  assert.deepEqual(
+    evaluatePostEdit(esmA, fs.readFileSync(esmA, "utf8")).blocking.map((f) => f.ruleId),
+    ["no-circular-dependency"],
+  );
+
+  // 6. Directory `index.ts` re-export cycle (`entry.ts -> ./barrel -> barrel/index.ts -> ../entry`)
+  const entry = path.join(srcDir, "entry.ts");
+  const barrelIndex = path.join(barrelDir, "index.ts");
+  fs.writeFileSync(entry, 'import { helper } from "./barrel";\nexport const root = helper;\n', "utf8");
+  fs.writeFileSync(barrelIndex, 'export { root as helper } from "../entry";\n', "utf8");
+  assert.deepEqual(
+    evaluatePostEdit(entry, fs.readFileSync(entry, "utf8")).blocking.map((f) => f.ruleId),
+    ["no-circular-dependency"],
+  );
+
+  // 7. Side-effect import cycle
+  const sideA = path.join(srcDir, "sideA.ts");
+  const sideB = path.join(srcDir, "sideB.ts");
+  fs.writeFileSync(sideA, 'import "./sideB";\n', "utf8");
+  fs.writeFileSync(sideB, 'import "./sideA";\n', "utf8");
+  assert.deepEqual(
+    evaluatePostEdit(sideA, fs.readFileSync(sideA, "utf8")).blocking.map((f) => f.ruleId),
+    ["no-circular-dependency"],
+  );
+
+  // 8. CLI end-to-end exit code 2
+  const cliRun = runHookCli(POST_HOOK_PATH, {
+    tool_name: "Edit",
+    tool_input: { file_path: aPath },
+  });
+  assert.equal(cliRun.status, 2);
+  assert.match(cliRun.stderr, /no-circular-dependency/);
+});
+
+test("post-edit-guard allows type-only cycles, acyclic diamonds, unrelated downstream cycles, test files, and guardrail-ignore", (t) => {
+  const dir = makeTempDir(t, "organic-cycles-ok-");
+  const srcDir = path.join(dir, "src");
+  fs.mkdirSync(srcDir, { recursive: true });
+
+  // 1. Mutual `import type`, multi-line `import type`, `export type`, and inline `{ type ... }`
+  const typeA = path.join(srcDir, "typeA.ts");
+  const typeB = path.join(srcDir, "typeB.ts");
+  fs.writeFileSync(
+    typeA,
+    [
+      "import type {",
+      "  BShape,",
+      '} from "./typeB";',
+      'import { type BId } from "./typeB";',
+      'export type { BShape as ReExportedB } from "./typeB";',
+      "export interface AShape { b: BShape; id: BId }",
+      "export const aRuntime = 1;",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    typeB,
+    [
+      'import { aRuntime } from "./typeA";',
+      "export interface BShape { ok: boolean }",
+      "export type BId = string;",
+      "export const bRuntime = aRuntime + 1;",
+    ].join("\n"),
+    "utf8",
+  );
+  assert.equal(evaluatePostEdit(typeA, fs.readFileSync(typeA, "utf8")).blocking.length, 0);
+  assert.equal(evaluatePostEdit(typeB, fs.readFileSync(typeB, "utf8")).blocking.length, 0);
+
+  // 2. Acyclic diamond (top -> left, top -> right, left -> leaf, right -> leaf)
+  const leaf = path.join(srcDir, "leaf.ts");
+  const left = path.join(srcDir, "left.ts");
+  const right = path.join(srcDir, "right.ts");
+  const top = path.join(srcDir, "top.ts");
+  fs.writeFileSync(leaf, "export const leaf = 1;\n", "utf8");
+  fs.writeFileSync(left, 'import { leaf } from "./leaf";\nexport const left = leaf + 1;\n', "utf8");
+  fs.writeFileSync(right, 'import { leaf } from "./leaf";\nexport const right = leaf + 2;\n', "utf8");
+  fs.writeFileSync(
+    top,
+    'import { left } from "./left";\nimport { right } from "./right";\nexport const sum = left + right;\n',
+    "utf8",
+  );
+  assert.equal(evaluatePostEdit(top, fs.readFileSync(top, "utf8")).blocking.length, 0);
+
+  // 3. Unrelated downstream cycle (consumer -> cycA <-> cycB) does not block edits to consumer
+  const cycA = path.join(srcDir, "cycA.ts");
+  const cycB = path.join(srcDir, "cycB.ts");
+  const consumer = path.join(srcDir, "consumer.ts");
+  fs.writeFileSync(cycA, 'import { b } from "./cycB";\nexport const a = () => b();\n', "utf8");
+  fs.writeFileSync(cycB, 'import { a } from "./cycA";\nexport const b = () => a();\n', "utf8");
+  fs.writeFileSync(consumer, 'import { a } from "./cycA";\nexport const run = () => a();\n', "utf8");
+  assert.equal(evaluatePostEdit(consumer, fs.readFileSync(consumer, "utf8")).blocking.length, 0);
+
+  // 4. Strings, template literals, and comments mentioning imports do not trigger false cycles
+  const docA = path.join(srcDir, "docA.ts");
+  const docB = path.join(srcDir, "docB.ts");
+  fs.writeFileSync(
+    docA,
+    [
+      'import { snippet } from "./docB";',
+      'const example = `import { x } from "./docB";`;',
+      "export const out = snippet + example;",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    docB,
+    [
+      '// import { out } from "./docA";',
+      'export const snippet = `import { out } from "./docA";`;',
+    ].join("\n"),
+    "utf8",
+  );
+  assert.equal(evaluatePostEdit(docA, fs.readFileSync(docA, "utf8")).blocking.length, 0);
+
+  // 5. Dynamic `import(...)` and Vite `?raw` query do not trigger static cycle block
+  const dynA = path.join(srcDir, "dynA.ts");
+  const dynB = path.join(srcDir, "dynB.ts");
+  fs.writeFileSync(dynA, 'import { b } from "./dynB";\nexport const a = b;\n', "utf8");
+  fs.writeFileSync(
+    dynB,
+    'import rawA from "./dynA?raw";\nexport const loadA = () => import("./dynA");\nexport const b = rawA.length;\n',
+    "utf8",
+  );
+  assert.equal(evaluatePostEdit(dynA, fs.readFileSync(dynA, "utf8")).blocking.length, 0);
+
+  // 6. Test files are skipped; guardrail-ignore works on single-line and above multi-line imports
+  const testPath = path.join(srcDir, "cycA.test.ts");
+  assert.equal(
+    evaluatePostEdit(testPath, 'import { a } from "./cycA.test";\nexport const x = a;\n').blocking
+      .length,
+    0,
+  );
+
+  const ignoredMultiLine = [
+    "// guardrail-ignore no-circular-dependency: intentional lazy factory registry",
+    "import {",
+    "  b,",
+    '} from "./cycB";',
+    "export const a = () => b();",
+  ].join("\n");
+  assert.equal(evaluatePostEdit(cycA, ignoredMultiLine).blocking.length, 0);
+});
+
 test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalContext on Tier 2", (t) => {
   const dir = makeTempDir(t, "organic-post-hook-");
 

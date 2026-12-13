@@ -18,6 +18,47 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const MAX_FILE_BYTES = 512 * 1024;
+const MAX_CYCLE_DEPTH = 20;
+const MAX_CYCLE_FILES = 250;
+
+const MODULE_RESOLVE_EXTS = [".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"];
+const JS_TO_TS_EXT_MAP = {
+  ".js": [".ts", ".tsx", ".mts"],
+  ".jsx": [".tsx"],
+  ".mjs": [".mts"],
+  ".cjs": [".cts"],
+};
+const NON_MODULE_EXTS = new Set([
+  ".css",
+  ".scss",
+  ".sass",
+  ".less",
+  ".json",
+  ".svg",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".ico",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".eot",
+  ".mp4",
+  ".webm",
+  ".mp3",
+  ".wav",
+  ".pdf",
+  ".md",
+  ".mdx",
+  ".txt",
+  ".html",
+  ".xml",
+  ".yaml",
+  ".yml",
+  ".wasm",
+]);
 
 const SKIPPED_PATH_SEGMENTS = [
   /(?:^|\/)node_modules\//i,
@@ -434,6 +475,877 @@ function resolveImportTarget(specifier, fileLayer) {
     return { layer: "features", featureName, subLayer };
   }
   return null;
+}
+
+/**
+ * Normalizes a filesystem path into a canonical lookup key (case-insensitive on Windows).
+ * @param {string} absPath
+ * @returns {string}
+ */
+function canonicalPathKey(absPath) {
+  const normalized = path.resolve(absPath).replace(/\\/g, "/");
+  return process.platform === "win32" ? normalized.toLowerCase() : normalized;
+}
+
+/**
+ * Strips JSONC comments (`//`, `/* ... *\/`) and trailing commas outside string literals.
+ * @param {string} raw
+ * @returns {string}
+ */
+function stripJsonc(raw) {
+  let out = "";
+  let i = 0;
+  let inString = false;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+
+    if (inString) {
+      out += ch;
+      if (ch === "\\" && i + 1 < raw.length) {
+        out += next;
+        i += 2;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      i += 1;
+      continue;
+    }
+
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") {
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) {
+        i += 1;
+      }
+      i = Math.min(raw.length, i + 2);
+      continue;
+    }
+
+    out += ch;
+    i += 1;
+  }
+
+  return out.replace(/,\s*([}\]])/g, "$1");
+}
+
+/**
+ * Parses `compilerOptions.paths` entries from a `tsconfig*.json` file if present.
+ * @param {string} configPath
+ * @returns {Array<{ prefix: string, suffix: string, targets: string[] }>}
+ */
+function readTsconfigPathAliases(configPath) {
+  let parsed;
+  try {
+    parsed = JSON.parse(stripJsonc(fs.readFileSync(configPath, "utf8")));
+  } catch {
+    return [];
+  }
+
+  const pathsObj = parsed?.compilerOptions?.paths;
+  if (!pathsObj || typeof pathsObj !== "object") {
+    return [];
+  }
+
+  const configDir = path.dirname(configPath);
+  const baseUrl =
+    typeof parsed?.compilerOptions?.baseUrl === "string"
+      ? path.resolve(configDir, parsed.compilerOptions.baseUrl)
+      : configDir;
+
+  const aliases = [];
+  for (const [pattern, targetList] of Object.entries(pathsObj)) {
+    if (!Array.isArray(targetList) || targetList.length === 0) continue;
+    const starIdx = pattern.indexOf("*");
+    const prefix = starIdx === -1 ? pattern : pattern.slice(0, starIdx);
+    const suffix = starIdx === -1 ? "" : pattern.slice(starIdx + 1);
+    const targets = targetList
+      .filter((t) => typeof t === "string" && t.trim().length > 0)
+      .map((t) => path.resolve(baseUrl, t));
+    if (targets.length > 0) {
+      aliases.push({ prefix, suffix, hasWildcard: starIdx !== -1, targets });
+    }
+  }
+  return aliases;
+}
+
+/**
+ * Discovers path aliases (`tsconfig.json` `paths` plus `@/` -> `<src>/` fallback) and display root.
+ * @param {string} startFileAbs
+ * @returns {{ aliases: Array<{ prefix: string, suffix: string, hasWildcard: boolean, targets: string[] }>, displayRoot: string }}
+ */
+function buildAliasContext(startFileAbs) {
+  const aliases = [];
+  let displayRoot = null;
+  let dir = path.dirname(startFileAbs);
+
+  for (let depth = 0; depth < 12; depth += 1) {
+    const tsconfigPath = path.join(dir, "tsconfig.json");
+    if (fs.existsSync(tsconfigPath)) {
+      displayRoot = dir;
+      aliases.push(...readTsconfigPathAliases(tsconfigPath));
+      if (aliases.length === 0) {
+        const appTsconfigPath = path.join(dir, "tsconfig.app.json");
+        if (fs.existsSync(appTsconfigPath)) {
+          aliases.push(...readTsconfigPathAliases(appTsconfigPath));
+        }
+      }
+      break;
+    }
+
+    const parent = path.dirname(dir);
+    if (parent === dir) {
+      break;
+    }
+    dir = parent;
+  }
+
+  const hasAtAlias = aliases.some((a) => a.prefix === "@/" && a.hasWildcard);
+  const normalizedStart = startFileAbs.replace(/\\/g, "/");
+  const srcMatch = normalizedStart.match(/^(.*)\/src\//i);
+
+  if (!hasAtAlias) {
+    if (srcMatch) {
+      const srcDir = path.resolve(srcMatch[1], "src");
+      aliases.push({
+        prefix: "@/",
+        suffix: "",
+        hasWildcard: true,
+        targets: [path.join(srcDir, "*")],
+      });
+    } else if (displayRoot && fs.existsSync(path.join(displayRoot, "src"))) {
+      aliases.push({
+        prefix: "@/",
+        suffix: "",
+        hasWildcard: true,
+        targets: [path.join(displayRoot, "src", "*")],
+      });
+    }
+  }
+
+  if (!displayRoot) {
+    displayRoot = srcMatch ? path.resolve(srcMatch[1]) : path.dirname(startFileAbs);
+  }
+
+  return { aliases, displayRoot };
+}
+
+/**
+ * Skips a JS/TS template literal starting right after the opening backtick, respecting `${...}`.
+ * @param {string} src
+ * @param {number} idx
+ * @param {{ lineIdx: number }} state
+ * @returns {number}
+ */
+function skipTemplateLiteral(src, idx, state) {
+  let i = idx;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === "\\" && i + 1 < src.length) {
+      if (src[i + 1] === "\n") state.lineIdx += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === "\n") {
+      state.lineIdx += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      return i + 1;
+    }
+    if (ch === "$" && src[i + 1] === "{") {
+      i = skipTemplateExpression(src, i + 2, state);
+      continue;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+/**
+ * Skips a `${ ... }` expression inside a template literal until its matching `}`.
+ * @param {string} src
+ * @param {number} idx
+ * @param {{ lineIdx: number }} state
+ * @returns {number}
+ */
+function skipTemplateExpression(src, idx, state) {
+  let i = idx;
+  let depth = 1;
+  while (i < src.length && depth > 0) {
+    const ch = src[i];
+    const next = src[i + 1];
+    if (ch === "\n") {
+      state.lineIdx += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+        if (src[i] === "\n") state.lineIdx += 1;
+        i += 1;
+      }
+      i = Math.min(src.length, i + 2);
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      i += 1;
+      while (i < src.length && src[i] !== quote && src[i] !== "\n") {
+        if (src[i] === "\\" && i + 1 < src.length) {
+          if (src[i + 1] === "\n") state.lineIdx += 1;
+          i += 2;
+          continue;
+        }
+        i += 1;
+      }
+      if (i < src.length && src[i] === quote) i += 1;
+      continue;
+    }
+    if (ch === "`") {
+      i = skipTemplateLiteral(src, i + 1, state);
+      continue;
+    }
+    if (ch === "{") {
+      depth += 1;
+    } else if (ch === "}") {
+      depth -= 1;
+    }
+    i += 1;
+  }
+  return i;
+}
+
+/**
+ * Tokenizes JS/TS source with comment, string, and template awareness while tracking 0-based lines.
+ * @param {string} src
+ * @returns {Array<{ type: "ident" | "string" | "punct" | "other", value: string, lineIdx: number }>}
+ */
+function tokenizeJsTs(src) {
+  const tokens = [];
+  const state = { lineIdx: 0 };
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    const next = src[i + 1];
+
+    if (ch === "\n") {
+      state.lineIdx += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\f" || ch === "\v") {
+      i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i += 1;
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
+        if (src[i] === "\n") state.lineIdx += 1;
+        i += 1;
+      }
+      i = Math.min(src.length, i + 2);
+      continue;
+    }
+    if (ch === "`") {
+      const startLine = state.lineIdx;
+      i = skipTemplateLiteral(src, i + 1, state);
+      tokens.push({ type: "other", value: "`", lineIdx: startLine });
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const startLine = state.lineIdx;
+      let val = "";
+      i += 1;
+      while (i < src.length && src[i] !== quote && src[i] !== "\n") {
+        if (src[i] === "\\" && i + 1 < src.length) {
+          if (src[i + 1] === "\n") {
+            state.lineIdx += 1;
+            i += 2;
+            continue;
+          }
+          val += src[i + 1];
+          i += 2;
+          continue;
+        }
+        val += src[i];
+        i += 1;
+      }
+      const closed = i < src.length && src[i] === quote;
+      if (closed) {
+        i += 1;
+        tokens.push({ type: "string", value: val, lineIdx: startLine });
+      }
+      continue;
+    }
+    if (
+      (ch >= "a" && ch <= "z") ||
+      (ch >= "A" && ch <= "Z") ||
+      ch === "_" ||
+      ch === "$"
+    ) {
+      const start = i;
+      i += 1;
+      while (i < src.length && /[A-Za-z0-9_$]/.test(src[i])) {
+        i += 1;
+      }
+      tokens.push({ type: "ident", value: src.slice(start, i), lineIdx: state.lineIdx });
+      continue;
+    }
+    if (
+      ch === "{" ||
+      ch === "}" ||
+      ch === "(" ||
+      ch === ")" ||
+      ch === "[" ||
+      ch === "]" ||
+      ch === ";" ||
+      ch === "," ||
+      ch === "*" ||
+      ch === "."
+    ) {
+      tokens.push({ type: "punct", value: ch, lineIdx: state.lineIdx });
+      i += 1;
+      continue;
+    }
+    tokens.push({ type: "other", value: ch, lineIdx: state.lineIdx });
+    i += 1;
+  }
+
+  return tokens;
+}
+
+/**
+ * Checks whether every specifier inside a `{ ... }` named import/export list is marked `type`.
+ * Empty `{}` returns `false` because `import {} from "./mod"` still evaluates module side effects.
+ * @param {Array<{ type: string, value: string }>} innerTokens
+ * @returns {boolean}
+ */
+function isAllInlineTypeSpecifiers(innerTokens) {
+  const groups = [];
+  let current = [];
+  for (const tok of innerTokens) {
+    if (tok.type === "punct" && tok.value === ",") {
+      if (current.length > 0) {
+        groups.push(current);
+        current = [];
+      }
+      continue;
+    }
+    current.push(tok);
+  }
+  if (current.length > 0) {
+    groups.push(current);
+  }
+  if (groups.length === 0) {
+    return false;
+  }
+  return groups.every(
+    (g) =>
+      g.length >= 2 &&
+      g[0].type === "ident" &&
+      g[0].value === "type" &&
+      !(g[1].type === "ident" && g[1].value === "as"),
+  );
+}
+
+/**
+ * Extracts static runtime module imports and re-exports from JS/TS source, skipping type-only
+ * `import type`, `export type`, and inline-only `{ type ... }` declarations.
+ * @param {string} src
+ * @returns {Array<{ specifier: string, lineIndex: number, startLineIndex: number }>}
+ */
+function extractRuntimeImports(src) {
+  const tokens = tokenizeJsTs(src);
+  const imports = [];
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+
+  const updateDepth = (tok) => {
+    if (tok.type !== "punct") return;
+    if (tok.value === "{") braceDepth += 1;
+    else if (tok.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+    else if (tok.value === "(") parenDepth += 1;
+    else if (tok.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+    else if (tok.value === "[") bracketDepth += 1;
+    else if (tok.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+  };
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const atTopLevel = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+
+    if (atTopLevel && tok.type === "ident" && tok.value === "import" && prev?.value !== ".") {
+      const next = tokens[i + 1];
+      if (!next) break;
+
+      // Side-effect import: `import "./setup";`
+      if (next.type === "string") {
+        imports.push({
+          specifier: next.value,
+          lineIndex: next.lineIdx,
+          startLineIndex: tok.lineIdx,
+        });
+        i += 1;
+        continue;
+      }
+
+      // Skip dynamic `import(...)` and `import.meta`
+      if (next.type === "punct" && (next.value === "(" || next.value === ".")) {
+        continue;
+      }
+
+      // Static `import <clause> from "<spec>"`
+      const clause = [];
+      let j = i + 1;
+      let innerBrace = 0;
+      let foundFrom = -1;
+      while (j < tokens.length) {
+        const t = tokens[j];
+        if (innerBrace === 0 && t.type === "punct" && t.value === ";") {
+          break;
+        }
+        if (
+          innerBrace === 0 &&
+          t.type === "ident" &&
+          t.value === "from" &&
+          tokens[j + 1]?.type === "string"
+        ) {
+          foundFrom = j;
+          break;
+        }
+        if (t.type === "punct" && t.value === "{") innerBrace += 1;
+        else if (t.type === "punct" && t.value === "}") innerBrace = Math.max(0, innerBrace - 1);
+        clause.push(t);
+        j += 1;
+      }
+
+      if (foundFrom !== -1) {
+        const specTok = tokens[foundFrom + 1];
+        const isWholeTypeImport =
+          clause.length > 1 &&
+          clause[0].type === "ident" &&
+          clause[0].value === "type" &&
+          !(clause[1].type === "punct" && clause[1].value === ",");
+        const isOnlyTypeNamed =
+          !isWholeTypeImport &&
+          clause.length >= 2 &&
+          clause[0].type === "punct" &&
+          clause[0].value === "{" &&
+          clause[clause.length - 1].type === "punct" &&
+          clause[clause.length - 1].value === "}" &&
+          isAllInlineTypeSpecifiers(clause.slice(1, -1));
+
+        if (!isWholeTypeImport && !isOnlyTypeNamed) {
+          imports.push({
+            specifier: specTok.value,
+            lineIndex: specTok.lineIdx,
+            startLineIndex: tok.lineIdx,
+          });
+        }
+        i = foundFrom + 1;
+        continue;
+      }
+    } else if (
+      atTopLevel &&
+      tok.type === "ident" &&
+      tok.value === "export" &&
+      prev?.value !== "."
+    ) {
+      const next = tokens[i + 1];
+      if (!next) break;
+
+      // Skip `export type * ...` and `export type { ... } from ...`
+      if (
+        next.type === "ident" &&
+        next.value === "type" &&
+        tokens[i + 2]?.type === "punct" &&
+        (tokens[i + 2].value === "*" || tokens[i + 2].value === "{")
+      ) {
+        continue;
+      }
+
+      // `export * from "..."` or `export * as ns from "..."`
+      if (next.type === "punct" && next.value === "*") {
+        let j = i + 2;
+        while (j < tokens.length && !(tokens[j].type === "punct" && tokens[j].value === ";")) {
+          if (
+            tokens[j].type === "ident" &&
+            tokens[j].value === "from" &&
+            tokens[j + 1]?.type === "string"
+          ) {
+            const specTok = tokens[j + 1];
+            imports.push({
+              specifier: specTok.value,
+              lineIndex: specTok.lineIdx,
+              startLineIndex: tok.lineIdx,
+            });
+            i = j + 1;
+            break;
+          }
+          j += 1;
+        }
+        continue;
+      }
+
+      // `export { ... } from "..."`
+      if (next.type === "punct" && next.value === "{") {
+        let j = i + 2;
+        const inner = [];
+        while (j < tokens.length && !(tokens[j].type === "punct" && tokens[j].value === "}")) {
+          inner.push(tokens[j]);
+          j += 1;
+        }
+        if (
+          j < tokens.length &&
+          tokens[j + 1]?.type === "ident" &&
+          tokens[j + 1].value === "from" &&
+          tokens[j + 2]?.type === "string"
+        ) {
+          const specTok = tokens[j + 2];
+          if (!isAllInlineTypeSpecifiers(inner)) {
+            imports.push({
+              specifier: specTok.value,
+              lineIndex: specTok.lineIdx,
+              startLineIndex: tok.lineIdx,
+            });
+          }
+          i = j + 2;
+          continue;
+        }
+      }
+    }
+
+    updateDepth(tok);
+  }
+
+  return imports;
+}
+
+/**
+ * Checks whether a candidate path is an existing module file (or matches the edited start file).
+ * @param {string} candidatePath
+ * @param {string} startKey
+ * @param {Map<string, boolean>} statCache
+ * @returns {boolean}
+ */
+function isModuleFile(candidatePath, startKey, statCache) {
+  const key = canonicalPathKey(candidatePath);
+  if (key === startKey) {
+    return true;
+  }
+  const normalized = candidatePath.replace(/\\/g, "/");
+  if (SKIPPED_PATH_SEGMENTS.some((re) => re.test(normalized))) {
+    return false;
+  }
+  if (statCache.has(key)) {
+    return statCache.get(key) === true;
+  }
+  let exists = false;
+  try {
+    exists = fs.statSync(candidatePath).isFile();
+  } catch {
+    exists = false;
+  }
+  statCache.set(key, exists);
+  return exists;
+}
+
+/**
+ * Resolves a base filesystem path to a concrete JS/TS module file (supporting ESM `.js` -> `.ts`
+ * mapping, extensionless imports, and `index.*` directory entrypoints).
+ * @param {string} basePath
+ * @param {string} startKey
+ * @param {Map<string, boolean>} statCache
+ * @returns {string | null}
+ */
+function resolveFileCandidate(basePath, startKey, statCache) {
+  const ext = path.extname(basePath).toLowerCase();
+
+  if (NON_MODULE_EXTS.has(ext) || basePath.toLowerCase().endsWith(".d.ts")) {
+    return null;
+  }
+
+  if (MODULE_RESOLVE_EXTS.includes(ext)) {
+    if (isModuleFile(basePath, startKey, statCache)) {
+      return path.resolve(basePath);
+    }
+    const tsAlts = JS_TO_TS_EXT_MAP[ext];
+    if (tsAlts) {
+      const stem = basePath.slice(0, -ext.length);
+      for (const altExt of tsAlts) {
+        const altPath = `${stem}${altExt}`;
+        if (isModuleFile(altPath, startKey, statCache)) {
+          return path.resolve(altPath);
+        }
+      }
+    }
+    return null;
+  }
+
+  for (const candidateExt of MODULE_RESOLVE_EXTS) {
+    const withExt = `${basePath}${candidateExt}`;
+    if (isModuleFile(withExt, startKey, statCache)) {
+      return path.resolve(withExt);
+    }
+  }
+
+  for (const candidateExt of MODULE_RESOLVE_EXTS) {
+    const indexPath = path.join(basePath, `index${candidateExt}`);
+    if (isModuleFile(indexPath, startKey, statCache)) {
+      return path.resolve(indexPath);
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a local relative or tsconfig/alias import specifier from `fromFileAbs`.
+ * @param {string} specifier
+ * @param {string} fromFileAbs
+ * @param {Array<{ prefix: string, suffix: string, hasWildcard: boolean, targets: string[] }>} aliases
+ * @param {string} startKey
+ * @param {Map<string, boolean>} statCache
+ * @returns {string | null}
+ */
+function resolveLocalModule(specifier, fromFileAbs, aliases, startKey, statCache) {
+  if (!specifier || typeof specifier !== "string") {
+    return null;
+  }
+
+  // Skip Vite asset/raw/url query imports (e.g., `./shader.ts?raw`, `./logo.svg?url`)
+  const queryIdx = specifier.search(/[?#]/);
+  if (queryIdx !== -1) {
+    const query = specifier.slice(queryIdx).toLowerCase();
+    if (/\?(?:raw|url|inline|worker|sharedworker)\b/.test(query)) {
+      return null;
+    }
+  }
+  const cleanSpec = queryIdx === -1 ? specifier : specifier.slice(0, queryIdx);
+  if (!cleanSpec) {
+    return null;
+  }
+
+  if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../")) {
+    const basePath = path.resolve(path.dirname(fromFileAbs), cleanSpec);
+    return resolveFileCandidate(basePath, startKey, statCache);
+  }
+
+  for (const alias of aliases) {
+    if (alias.hasWildcard) {
+      if (
+        cleanSpec.startsWith(alias.prefix) &&
+        cleanSpec.endsWith(alias.suffix) &&
+        cleanSpec.length >= alias.prefix.length + alias.suffix.length
+      ) {
+        const matched = cleanSpec.slice(
+          alias.prefix.length,
+          alias.suffix.length > 0 ? -alias.suffix.length : undefined,
+        );
+        for (const targetPattern of alias.targets) {
+          const basePath = targetPattern.replace("*", matched);
+          const resolved = resolveFileCandidate(basePath, startKey, statCache);
+          if (resolved) {
+            return resolved;
+          }
+        }
+      }
+    } else if (cleanSpec === alias.prefix) {
+      for (const targetPath of alias.targets) {
+        const resolved = resolveFileCandidate(targetPath, startKey, statCache);
+        if (resolved) {
+          return resolved;
+        }
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Finds circular runtime dependencies involving `filePath` (using in-memory `content` for the
+ * edited file and reading referenced neighbor modules from disk via bounded BFS).
+ * @param {string} filePath
+ * @param {string} content
+ * @returns {Array<{ lineIndex: number, startLineIndex: number, cycleDisplay: string }>}
+ */
+function findCircularDependencies(filePath, content) {
+  const directImports = extractRuntimeImports(content);
+  if (directImports.length === 0) {
+    return [];
+  }
+
+  const startAbs = path.resolve(filePath);
+  const startKey = canonicalPathKey(startAbs);
+  const { aliases, displayRoot } = buildAliasContext(startAbs);
+  const statCache = new Map();
+  /** @type {Map<string, string[]>} */
+  const adjacencyCache = new Map();
+  let filesRead = 0;
+
+  const formatRel = (absPath) => {
+    const rel = path.relative(displayRoot, absPath).replace(/\\/g, "/");
+    return rel && !rel.startsWith("../") ? rel : path.basename(absPath);
+  };
+
+  /**
+   * Returns resolved local runtime imports for a file on disk (cached & size-bounded).
+   * @param {string} absPath
+   * @returns {string[]}
+   */
+  const getNeighbors = (absPath) => {
+    const key = canonicalPathKey(absPath);
+    if (adjacencyCache.has(key)) {
+      return adjacencyCache.get(key) ?? [];
+    }
+    if (filesRead >= MAX_CYCLE_FILES) {
+      adjacencyCache.set(key, []);
+      return [];
+    }
+    filesRead += 1;
+
+    let raw;
+    try {
+      const stat = fs.statSync(absPath);
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+        adjacencyCache.set(key, []);
+        return [];
+      }
+      raw = fs.readFileSync(absPath, "utf8");
+    } catch {
+      adjacencyCache.set(key, []);
+      return [];
+    }
+
+    const neighborSet = new Map();
+    for (const imp of extractRuntimeImports(raw)) {
+      const resolved = resolveLocalModule(imp.specifier, absPath, aliases, startKey, statCache);
+      if (resolved) {
+        neighborSet.set(canonicalPathKey(resolved), resolved);
+      }
+    }
+    const list = [...neighborSet.values()];
+    adjacencyCache.set(key, list);
+    return list;
+  };
+
+  /**
+   * Finds the shortest path from `targetAbs` back to `startKey` via bounded BFS.
+   * @param {string} targetAbs
+   * @returns {string[] | null}
+   */
+  const findPathBackToStart = (targetAbs) => {
+    const targetKey = canonicalPathKey(targetAbs);
+    if (targetKey === startKey) {
+      return [startAbs, startAbs];
+    }
+
+    /** @type {Array<{ abs: string, key: string, depth: number }>} */
+    const queue = [{ abs: targetAbs, key: targetKey, depth: 1 }];
+    const visited = new Set([targetKey]);
+    /** @type {Map<string, string>} */
+    const parentOf = new Map();
+    /** @type {Map<string, string>} */
+    const absByKey = new Map([[targetKey, targetAbs]]);
+
+    let head = 0;
+    while (head < queue.length) {
+      const current = queue[head];
+      head += 1;
+
+      if (current.depth >= MAX_CYCLE_DEPTH) {
+        continue;
+      }
+
+      const neighbors = getNeighbors(current.abs);
+      for (const nextAbs of neighbors) {
+        const nextKey = canonicalPathKey(nextAbs);
+        if (nextKey === startKey) {
+          const chain = [startAbs];
+          const middle = [];
+          let cursor = current.key;
+          while (cursor) {
+            const cursorAbs = absByKey.get(cursor);
+            if (cursorAbs) middle.push(cursorAbs);
+            cursor = parentOf.get(cursor) ?? "";
+          }
+          middle.reverse();
+          chain.push(...middle, startAbs);
+          return chain;
+        }
+        if (!visited.has(nextKey)) {
+          visited.add(nextKey);
+          parentOf.set(nextKey, current.key);
+          absByKey.set(nextKey, nextAbs);
+          queue.push({ abs: nextAbs, key: nextKey, depth: current.depth + 1 });
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const cycles = [];
+  const reportedLineTargets = new Set();
+
+  for (const imp of directImports) {
+    const resolved = resolveLocalModule(imp.specifier, startAbs, aliases, startKey, statCache);
+    if (!resolved) {
+      continue;
+    }
+
+    const dedupeKey = `${imp.lineIndex}:${canonicalPathKey(resolved)}`;
+    if (reportedLineTargets.has(dedupeKey)) {
+      continue;
+    }
+
+    const cyclePath = findPathBackToStart(resolved);
+    if (cyclePath) {
+      reportedLineTargets.add(dedupeKey);
+      cycles.push({
+        lineIndex: imp.lineIndex,
+        startLineIndex: imp.startLineIndex,
+        cycleDisplay: cyclePath.map(formatRel).join(" -> "),
+      });
+    }
+  }
+
+  return cycles;
 }
 
 /**
@@ -991,6 +1903,26 @@ export function evaluatePostEdit(filePath, content) {
           "Move data fetching into `api/<feature>.queries.ts` or `api/<feature>.mutations.ts` using `shared/api/http` and TanStack Query.",
         );
       }
+    }
+  }
+
+  // 19. no-circular-dependency (Tier 1: block, applies across all non-test JS/TS files)
+  if (isJsTs && !isTestFile) {
+    for (const cycle of findCircularDependencies(filePath, content)) {
+      if (
+        cycle.startLineIndex !== cycle.lineIndex &&
+        hasValidIgnore(lines, cycle.startLineIndex, "no-circular-dependency")
+      ) {
+        continue;
+      }
+      record(
+        "block",
+        "no-circular-dependency",
+        "typescript-javascript.md",
+        cycle.lineIndex,
+        `Circular runtime dependency detected: \`${cycle.cycleDisplay}\`.`,
+        "Break the cycle by extracting shared code into a lower-level module (e.g., `lib/` or `src/shared/`), using `import type` for type-only references, or inverting control via callbacks/parameters.",
+      );
     }
   }
 
