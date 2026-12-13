@@ -18,6 +18,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/typescript-javascript.md` | JS/TS & `tsconfig` | Strict typing, runtime validation, ESM/immutability, async & error handling |
 | `.claude/rules/react-vite.md` | React, hooks, Vite | Pure render, effect discipline, state flow, accessibility, Vite env & bundles |
 | `.claude/rules/tanstack-query.md` | React, hooks, query/API modules | Server state, `queryOptions` factories, v5 signatures, cancellation, invalidation |
+| `.claude/rules/zustand.md` | Store & slice modules | Shared client UI state, Zustand v5 curried TS & `useShallow`, atomic selectors, `persist` `partialize`, test resets |
 | `.claude/rules/react-hook-form.md` | React, hooks, form/schema modules | Zod resolver validation, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
 | `.claude/rules/zod.md` | Schema, API, config, form modules | Zod v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, safe coercion, discriminated unions |
 | `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Design tokens, static class names, `@layer` discipline, responsive & motion |

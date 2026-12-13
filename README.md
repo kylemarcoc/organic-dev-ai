@@ -21,6 +21,7 @@ organic-dev-ai/
 │   │   ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
 │   │   ├── react-vite.md                    # Scoped to React components, hooks, Vite config
 │   │   ├── tanstack-query.md                # Scoped to React components, hooks, query/API modules
+│   │   ├── zustand.md                       # Scoped to store and slice modules
 │   │   ├── react-hook-form.md               # Scoped to React components, hooks, form/schema modules
 │   │   ├── zod.md                           # Scoped to schema, API, config, and form modules
 │   │   ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
