@@ -21,9 +21,22 @@ const RULE_MIN_LINES = 10;
 const RULE_MAX_LINES = 100;
 const SKILL_MIN_LINES = 15;
 const SKILL_MAX_LINES = 250;
+const AGENT_MIN_LINES = 10;
+const AGENT_MAX_LINES = 150;
 const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const SKILL_NAME_MAX_LEN = 64;
 const SKILL_DESC_MAX_LEN = 1024;
+const MATCHERLESS_HOOK_EVENTS = new Set(["Stop", "SubagentStop"]);
+const ALLOWED_AGENT_FRONTMATTER_KEYS = new Set([
+  "name",
+  "description",
+  "tools",
+  "disallowedTools",
+  "model",
+  "permissionMode",
+  "skills",
+  "maxTurns",
+]);
 const ALLOWED_SKILL_FRONTMATTER_KEYS = new Set([
   "name",
   "description",
@@ -180,8 +193,12 @@ function validateSettingsJson(rootDir, errors) {
         errors.push(`${settingsRel} — \`hooks.${eventName}[${idx}]\` must be an object.`);
         return;
       }
-      if (typeof entry.matcher !== "string" || !entry.matcher.trim()) {
-        errors.push(`${settingsRel} — \`hooks.${eventName}[${idx}].matcher\` must be a non-empty string.`);
+      if (!MATCHERLESS_HOOK_EVENTS.has(eventName)) {
+        if (typeof entry.matcher !== "string" || !entry.matcher.trim()) {
+          errors.push(`${settingsRel} — \`hooks.${eventName}[${idx}].matcher\` must be a non-empty string.`);
+        }
+      } else if (entry.matcher !== undefined && typeof entry.matcher !== "string") {
+        errors.push(`${settingsRel} — \`hooks.${eventName}[${idx}].matcher\` must be a string when provided.`);
       }
       if (!Array.isArray(entry.hooks) || entry.hooks.length === 0) {
         errors.push(`${settingsRel} — \`hooks.${eventName}[${idx}].hooks\` must be a non-empty array.`);
@@ -520,9 +537,153 @@ function validateSkills(rootDir, claudeContent, readmeContent, errors) {
 }
 
 /**
+ * Validates YAML frontmatter of a `.claude/agents/<name>.md` subagent file.
+ * @param {string} relPath
+ * @param {string} expectedName
+ * @param {string[]} lines
+ * @param {string[]} errors
+ */
+function validateAgentFrontmatter(relPath, expectedName, lines, errors) {
+  if (lines[0]?.trim() !== "---") {
+    errors.push(`${relPath}:1 — Subagent must begin with YAML frontmatter (\`---\`).`);
+    return;
+  }
+
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === "---") {
+      endIdx = i;
+      break;
+    }
+  }
+
+  if (endIdx === -1) {
+    errors.push(`${relPath}:1 — Unterminated YAML frontmatter (missing closing \`---\`).`);
+    return;
+  }
+
+  const fmLines = lines.slice(1, endIdx);
+  const fields = new Map();
+  for (let i = 0; i < fmLines.length; i += 1) {
+    const lineNum = i + 2;
+    const raw = fmLines[i];
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+
+    const keyMatch = raw.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!keyMatch) {
+      errors.push(`${relPath}:${lineNum} — Unexpected frontmatter line: \`${trimmed}\`.`);
+      continue;
+    }
+    const key = keyMatch[1];
+    const rest = keyMatch[2].trim();
+    if (!ALLOWED_AGENT_FRONTMATTER_KEYS.has(key)) {
+      errors.push(`${relPath}:${lineNum} — Unsupported subagent frontmatter key \`${key}:\`.`);
+      continue;
+    }
+    if (fields.has(key)) {
+      errors.push(`${relPath}:${lineNum} — Duplicate frontmatter key \`${key}:\`.`);
+      continue;
+    }
+    fields.set(key, stripYamlQuotes(rest));
+  }
+
+  const nameVal = fields.get("name");
+  if (!nameVal) {
+    errors.push(`${relPath} — Missing required \`name:\` field in YAML frontmatter.`);
+  } else {
+    if (!SKILL_NAME_RE.test(nameVal) || nameVal.length > SKILL_NAME_MAX_LEN) {
+      errors.push(`${relPath} — Subagent \`name\` (\`${nameVal}\`) must be lowercase kebab-case.`);
+    }
+    if (nameVal !== expectedName) {
+      errors.push(`${relPath} — Subagent \`name\` (\`${nameVal}\`) must match filename (\`${expectedName}\`).`);
+    }
+  }
+
+  const descVal = fields.get("description");
+  if (!descVal) {
+    errors.push(`${relPath} — Missing required non-empty \`description:\` field in YAML frontmatter.`);
+  }
+}
+
+/**
+ * Validates optional specialized subagents in `.claude/agents/*.md` and their index sync.
+ * @param {string} rootDir
+ * @param {string} claudeContent
+ * @param {string} readmeContent
+ * @param {string[]} errors
+ * @returns {string[]}
+ */
+function validateAgents(rootDir, claudeContent, readmeContent, errors) {
+  const agentsDir = path.join(rootDir, ".claude", "agents");
+  const checkedAgents = [];
+  const diskAgentFiles = new Set();
+
+  if (fs.existsSync(agentsDir)) {
+    const entries = fs
+      .readdirSync(agentsDir, { withFileTypes: true })
+      .filter((d) => d.isFile() && d.name.endsWith(".md"))
+      .map((d) => d.name)
+      .sort();
+
+    for (const fileName of entries) {
+      const baseName = fileName.slice(0, -3);
+      const relPath = `.claude/agents/${fileName}`;
+      const absPath = path.join(agentsDir, fileName);
+
+      if (!SKILL_NAME_RE.test(baseName) || baseName.length > SKILL_NAME_MAX_LEN) {
+        errors.push(`${relPath} — Subagent filename must be lowercase kebab-case.`);
+      }
+
+      diskAgentFiles.add(relPath);
+      checkedAgents.push(relPath);
+
+      const content = fs.readFileSync(absPath, "utf8");
+      const lines = splitLines(content);
+
+      if (lines.length < AGENT_MIN_LINES || lines.length > AGENT_MAX_LINES) {
+        errors.push(
+          `${relPath} — Line count (${lines.length}) must be between ${AGENT_MIN_LINES} and ${AGENT_MAX_LINES}.`,
+        );
+      }
+
+      if (!lines.some((l) => /^#\s+\S/.test(l))) {
+        errors.push(`${relPath} — Missing top-level \`# Heading\`.`);
+      }
+
+      validateAgentFrontmatter(relPath, baseName, lines, errors);
+
+      if (readmeContent && !readmeContent.includes(fileName)) {
+        errors.push(`README.md — Repository layout/guide does not list subagent \`${fileName}\`.`);
+      }
+    }
+  }
+
+  if (claudeContent) {
+    const indexedAgents = new Set(
+      [...claudeContent.matchAll(/`(\.claude\/agents\/[A-Za-z0-9._-]+\.md)`/g)].map((m) => m[1]),
+    );
+
+    for (const agentRel of diskAgentFiles) {
+      if (!indexedAgents.has(agentRel)) {
+        errors.push(`CLAUDE.md — Specialized Subagents index is missing \`${agentRel}\`.`);
+      }
+    }
+
+    for (const ref of indexedAgents) {
+      if (!diskAgentFiles.has(ref)) {
+        errors.push(`CLAUDE.md — Specialized Subagents index references missing file \`${ref}\`.`);
+      }
+    }
+  }
+
+  return checkedAgents;
+}
+
+/**
  * Validates the entire guardrails kit repository rooted at `rootDir`.
  * @param {string} rootDir
- * @returns {{ ok: boolean, errors: string[], checkedRules: string[], checkedSkills: string[], checkedHooks: string[], checkedTemplates: string[] }}
+ * @returns {{ ok: boolean, errors: string[], checkedRules: string[], checkedSkills: string[], checkedAgents: string[], checkedHooks: string[], checkedTemplates: string[] }}
  */
 export function validateRepository(rootDir) {
   const errors = [];
@@ -630,6 +791,9 @@ export function validateRepository(rootDir) {
   // 5. Validate optional reusable skills in .claude/skills/<name>/SKILL.md
   const checkedSkills = validateSkills(rootDir, claudeContent, readmeContent, errors);
 
+  // 5b. Validate optional specialized subagents in .claude/agents/*.md
+  const checkedAgents = validateAgents(rootDir, claudeContent, readmeContent, errors);
+
   // 6. Validate .claude/settings.json and hook scripts
   const checkedHooks = validateSettingsJson(rootDir, errors);
 
@@ -641,6 +805,7 @@ export function validateRepository(rootDir) {
     errors,
     checkedRules,
     checkedSkills,
+    checkedAgents,
     checkedHooks,
     checkedTemplates,
   };
@@ -669,7 +834,7 @@ if (isDirectExecution()) {
   }
 
   process.stdout.write(
-    `Rule-kit validation passed (${result.checkedRules.length} rule files, ${result.checkedSkills.length} skills, ${result.checkedHooks.length} hook scripts, ${result.checkedTemplates.length} templates verified).\n`,
+    `Rule-kit validation passed (${result.checkedRules.length} rule files, ${result.checkedSkills.length} skills, ${result.checkedAgents.length} subagents, ${result.checkedHooks.length} hook scripts, ${result.checkedTemplates.length} templates verified).\n`,
   );
   process.exit(0);
 }

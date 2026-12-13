@@ -10,8 +10,14 @@ import { evaluatePostEdit } from "../.claude/hooks/post-edit-guard.mjs";
 import {
   evaluateStaticAnalysis,
   isAnalyzableFile,
+  partitionTscDiagnostics,
 } from "../.claude/hooks/post-edit-typecheck-lint.mjs";
-import { evaluatePreTool, isBlockedEnvPath } from "../.claude/hooks/pre-tool-guard.mjs";
+import {
+  evaluatePreTool,
+  isBlockedEnvPath,
+  isLockfilePath,
+} from "../.claude/hooks/pre-tool-guard.mjs";
+import { evaluateStopVerification } from "../.claude/hooks/stop-verify.mjs";
 import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
 import { validateRepository } from "./validate-rules.mjs";
@@ -21,6 +27,7 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const PRE_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "pre-tool-guard.mjs");
 const POST_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "post-edit-guard.mjs");
 const STATIC_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "post-edit-typecheck-lint.mjs");
+const STOP_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "stop-verify.mjs");
 
 function runHookCli(scriptPath, payload, envOverrides = {}) {
   return spawnSync(process.execPath, [scriptPath], {
@@ -337,7 +344,7 @@ test("post-edit-guard enforces React Hook Form Tier 1 blocks and Tier 2 warnings
     '      <input {...form.register("age", { valueAsNumber: true, disabled: false })} />',
     "      {fields.map((field, index) => (",
     "        <div key={field.id}>",
-    "          {badges.map((badge, index) => <span key={index}>{badge}</span>)}",
+    "          {badges.map((badge) => <span key={badge}>{badge}</span>)}",
     "        </div>",
     "      ))}",
     "    </form>",
@@ -347,6 +354,30 @@ test("post-edit-guard enforces React Hook Form Tier 1 blocks and Tier 2 warnings
   const validRes = evaluatePostEdit("src/ProfileForm.tsx", validRhf);
   assert.equal(validRes.blocking.length, 0);
   assert.equal(validRes.warnings.length, 0);
+
+  // Nested non-RHF `.map(..., index)` warns on general `no-array-index-key` without triggering Tier 1 RHF block
+  const nestedNonRhfIndex = [
+    'import { useFieldArray, useForm } from "react-hook-form";',
+    "export function BadgeForm() {",
+    "  const { control } = useForm({ defaultValues: { tags: [] } });",
+    '  const { fields } = useFieldArray({ control, name: "tags" });',
+    "  return (",
+    "    <div>",
+    "      {fields.map((field, index) => (",
+    "        <div key={field.id}>",
+    "          {badges.map((badge, index) => <span key={index}>{badge}</span>)}",
+    "        </div>",
+    "      ))}",
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const nestedNonRhfRes = evaluatePostEdit("src/BadgeForm.tsx", nestedNonRhfIndex);
+  assert.equal(nestedNonRhfRes.blocking.length, 0);
+  assert.deepEqual(
+    nestedNonRhfRes.warnings.map((w) => w.ruleId),
+    ["no-array-index-key"],
+  );
 
   // Inline register validation rules without a resolver are allowed
   const noResolverRhf = [
@@ -1685,13 +1716,16 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
   assert.match(eslintContent, /"no-console":\s*\["warn"/);
   assert.match(eslintContent, /object:\s*"process"/);
   assert.match(eslintContent, /@eslint-react\/eslint-plugin/);
+  assert.match(eslintContent, /eslint-plugin-testing-library/);
 
   const tsconfigTemplate = path.join(REPO_ROOT, "templates", "tsconfig.strict.json");
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigTemplate, "utf8"));
   assert.equal(tsconfig.compilerOptions.strict, true);
   assert.equal(tsconfig.compilerOptions.noEmit, true);
   assert.equal(tsconfig.compilerOptions.verbatimModuleSyntax, true);
+  assert.equal(tsconfig.compilerOptions.erasableSyntaxOnly, true);
   assert.equal(tsconfig.compilerOptions.noUncheckedIndexedAccess, true);
+  assert.equal(tsconfig.compilerOptions.noImplicitReturns, true);
 });
 
 // ============================================================================
@@ -1701,9 +1735,10 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 14);
+  assert.ok(result.checkedRules.length >= 16);
   assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/accessibility.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/auth.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/error-handling.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/performance.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/react-hook-form.md"));
@@ -1712,7 +1747,11 @@ test("validate-rules passes on the organic-dev-ai repository", () => {
   assert.ok(result.checkedSkills.length >= 2);
   assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));
   assert.ok(result.checkedSkills.includes(".claude/skills/add-feature/SKILL.md"));
-  assert.ok(result.checkedHooks.length >= 3);
+  assert.ok(result.checkedAgents.length >= 3);
+  assert.ok(result.checkedAgents.includes(".claude/agents/react-reviewer.md"));
+  assert.ok(result.checkedAgents.includes(".claude/agents/security-a11y-auditor.md"));
+  assert.ok(result.checkedAgents.includes(".claude/agents/test-reviewer.md"));
+  assert.ok(result.checkedHooks.length >= 4);
   assert.ok(result.checkedTemplates.length >= 2);
 });
 
@@ -1974,4 +2013,409 @@ test("bundled skill generator scripts themselves pass post-edit-guard cleanly", 
     assert.deepEqual(check.blocking, [], `Blocking finding in ${scriptPath}`);
     assert.deepEqual(check.warnings, [], `Warning in ${scriptPath}`);
   }
+});
+
+// ============================================================================
+// Hardened PreToolUse, Extended React Checks, Mid-Refactor TSC, Stop & Agent Tests
+// ============================================================================
+
+test("pre-tool-guard blocks Grep on .env, --no-verify, lockfile writes, publish, env dumps, and destructive deletes", () => {
+  // Grep on real .env blocked; Grep on .env.example allowed
+  assert.equal(evaluatePreTool({ tool_name: "Grep", tool_input: { path: ".env.local", pattern: "KEY" } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Grep", tool_input: { glob: "**/.env", pattern: "SECRET" } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Grep", tool_input: { path: ".env.example", pattern: "VITE_" } }).blocked, false);
+
+  // Lockfile writes blocked; reading lockfile allowed
+  assert.equal(isLockfilePath("package-lock.json"), true);
+  assert.equal(isLockfilePath("apps/web/pnpm-lock.yaml"), true);
+  assert.equal(isLockfilePath("yarn.lock"), true);
+  assert.equal(evaluatePreTool({ tool_name: "Edit", tool_input: { file_path: "package-lock.json" } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Write", tool_input: { file_path: "pnpm-lock.yaml" } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Read", tool_input: { file_path: "package-lock.json" } }).blocked, false);
+
+  // git --no-verify blocked
+  assert.equal(evaluatePreTool({ tool_name: "Bash", tool_input: { command: 'git commit --no-verify -m "wip"' } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Bash", tool_input: { command: 'git commit -nm "wip"' } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Bash", tool_input: { command: "git push --no-verify origin main" } }).blocked, true);
+  assert.equal(evaluatePreTool({ tool_name: "Bash", tool_input: { command: "git push -n origin main" } }).blocked, false);
+
+  // Expanded env access & full env dump blocked
+  const blockedShell = [
+    "grep API_KEY .env",
+    "sed -n '1,5p' .env.production",
+    "Select-String -Path .env.local -Pattern SECRET",
+    "wc -l < .env",
+    "printenv",
+    "env",
+    "Get-ChildItem Env:",
+    "npm publish",
+    "pnpm publish --access public",
+    "rm -rf .",
+    "rm -rf src",
+    "Remove-Item -Recurse -Force src",
+  ];
+  for (const command of blockedShell) {
+    assert.equal(
+      evaluatePreTool({ tool_name: "Bash", tool_input: { command } }).blocked,
+      true,
+      `Expected Bash command to be blocked: ${command}`,
+    );
+  }
+
+  // Safe variants allowed
+  const allowedShell = [
+    "npm publish --dry-run",
+    "rm -rf dist",
+    "grep VITE_ .env.example",
+    "env NODE_ENV=test node --test",
+  ];
+  for (const command of allowedShell) {
+    assert.equal(
+      evaluatePreTool({ tool_name: "Bash", tool_input: { command } }).blocked,
+      false,
+      `Expected Bash command to be allowed: ${command}`,
+    );
+  }
+});
+
+test("post-edit-guard enforces extended React 19, TanStack v5, Router v7, A11y, Zod v4, effect-cleanup, and package.json checks", () => {
+  // 1. TanStack Query: new QueryClient() in component & removed v4 callbacks/keepPreviousData
+  const badQueryCode = [
+    'import { QueryClient, useQuery, useMutation } from "@tanstack/react-query";',
+    "export function Dashboard() {",
+    "  const client = new QueryClient();",
+    "  const q = useQuery({",
+    '    queryKey: ["items"],',
+    "    queryFn: fetchItems,",
+    "    onSuccess: (data) => console.warn(data),",
+    "    keepPreviousData: true,",
+    "  });",
+    "  const m = useMutation({ mutationFn: saveItem, onSuccess: () => {} });",
+    "  return <div>{client ? q.status : m.status}</div>;",
+    "}",
+  ].join("\n");
+  const badQueryRes = evaluatePostEdit("src/Dashboard.tsx", badQueryCode);
+  assert.deepEqual(
+    badQueryRes.blocking.map((f) => f.ruleId).sort(),
+    [
+      "no-query-client-in-component",
+      "no-tanstack-v4-query-callbacks",
+      "no-tanstack-v4-query-callbacks",
+    ],
+  );
+
+  // Valid lazy useState(() => new QueryClient()) & module-scope QueryClient allowed
+  const validQueryCode = [
+    'import { useState } from "react";',
+    'import { QueryClient, keepPreviousData, useQuery } from "@tanstack/react-query";',
+    "export const sharedClient = new QueryClient();",
+    "export function AppProviders({ children }: Props) {",
+    "  const [client] = useState(() => new QueryClient());",
+    '  const q = useQuery({ queryKey: ["items"], queryFn: fetchItems, placeholderData: keepPreviousData });',
+    "  return <div>{client ? q.status : children}</div>;",
+    "}",
+  ].join("\n");
+  const validQueryRes = evaluatePostEdit("src/AppProviders.tsx", validQueryCode);
+  assert.equal(validQueryRes.blocking.length, 0);
+  assert.equal(validQueryRes.warnings.length, 0);
+
+  // 2. React 19 deprecated APIs, leaked && render, unstable context value, missing button type, internal anchor, uncleaned effect
+  const badReact19 = [
+    'import { forwardRef, useEffect } from "react";',
+    "export const FancyInput = forwardRef<HTMLInputElement>(function FancyInput(props, ref) {",
+    "  useEffect(() => {",
+    "    if (!ref) return;",
+    '    window.addEventListener("resize", () => { return; });',
+    "  }, [ref]);",
+    "  return (",
+    "    <AuthContext value={{ user: props.user }}>",
+    "      {items.length && <ul>{items.map((item, idx) => <li key={idx}>{item.name}</li>)}</ul>}",
+    "      <button onClick={props.onSave}>Save</button>",
+    '      <a href="/settings">Settings</a>',
+    "    </AuthContext>",
+    "  );",
+    "});",
+    "FancyInput.defaultProps = { user: null };",
+    "export function redirectHome() {",
+    '  window.location.href = "/home";',
+    "}",
+  ].join("\n");
+  const badReactRes = evaluatePostEdit("src/FancyInput.tsx", badReact19);
+  assert.deepEqual(
+    badReactRes.blocking.map((f) => f.ruleId),
+    ["no-react-19-deprecated-apis"],
+  );
+  assert.deepEqual(
+    badReactRes.warnings.map((f) => f.ruleId).sort(),
+    [
+      "no-array-index-key",
+      "no-internal-anchor-nav",
+      "no-internal-anchor-nav",
+      "no-leaked-conditional-render",
+      "no-missing-button-type",
+      "no-react-19-deprecated-apis",
+      "no-uncleaned-effect-resource",
+      "no-unstable-context-value",
+    ],
+  );
+
+  // Clean modern React 19 patterns produce zero blocks and zero warnings
+  const cleanReact19 = [
+    'import { useEffect, useMemo } from "react";',
+    'import { Link } from "react-router";',
+    "export function CleanPanel({ user, items, onSave, ...buttonProps }: Props) {",
+    "  const ctxValue = useMemo(() => ({ user }), [user]);",
+    "  useEffect(() => {",
+    '    const onResize = () => {};',
+    '    window.addEventListener("resize", onResize);',
+    '    return () => window.removeEventListener("resize", onResize);',
+    "  }, []);",
+    "  return (",
+    "    <AuthContext value={ctxValue}>",
+    "      {items.length > 0 && <ul>{items.map((item) => <li key={item.id}>{item.name}</li>)}</ul>}",
+    "      {!items.length && <p>Empty</p>}",
+    '      <button type="button" onClick={onSave}>Save</button>',
+    "      <button {...buttonProps}>Forwarded</button>",
+    '      <Link to="/settings">Settings</Link>',
+    '      <a href="/exports/report.pdf" download>Download</a>',
+    '      <a href="https://example.com" target="_blank" rel="noopener noreferrer">Docs</a>',
+    "    </AuthContext>",
+    "  );",
+    "}",
+  ].join("\n");
+  const cleanReactRes = evaluatePostEdit("src/CleanPanel.tsx", cleanReact19);
+  assert.equal(cleanReactRes.blocking.length, 0);
+  assert.equal(cleanReactRes.warnings.length, 0);
+
+  // 3. Zod v4 removed error APIs & z.coerce.number()
+  const badZodErrors = [
+    'import { z } from "zod";',
+    "const ageSchema = z.coerce.number();",
+    "const result = ageSchema.safeParse(raw);",
+    "if (!result.success) {",
+    "  const list = result.error.errors;",
+    "  const flat = result.error.flatten();",
+    "  return { list, flat };",
+    "}",
+  ].join("\n");
+  const badZodRes = evaluatePostEdit("src/age.schema.ts", badZodErrors);
+  assert.deepEqual(
+    badZodRes.blocking.map((f) => f.ruleId),
+    ["no-zod-v4-removed-errors"],
+  );
+  assert.deepEqual(
+    badZodRes.warnings.map((f) => f.ruleId),
+    ["no-zod-v4-removed-errors", "no-zod-v4-removed-errors"],
+  );
+
+  // 4. package.json legacy & incompatible dependency checks
+  const badPkgJson = JSON.stringify(
+    {
+      name: "demo-app",
+      dependencies: {
+        "react-router-dom": "^6.28.0",
+        moment: "^2.30.1",
+        lodash: "^4.17.21",
+        "@hookform/resolvers": "^3.9.0",
+        zod: "^4.0.0",
+      },
+    },
+    null,
+    2,
+  );
+  const pkgRes = evaluatePostEdit("package.json", badPkgJson);
+  assert.equal(pkgRes.blocking.length, 0);
+  assert.equal(pkgRes.warnings.length, 4);
+  assert.ok(pkgRes.warnings.every((w) => w.ruleId === "no-legacy-package-in-pkg-json"));
+
+  const cleanPkgJson = JSON.stringify(
+    {
+      name: "demo-app",
+      dependencies: {
+        "react-router": "^7.5.0",
+        "@hookform/resolvers": "^5.0.1",
+        zod: "^4.0.0",
+      },
+    },
+    null,
+    2,
+  );
+  const cleanPkgRes = evaluatePostEdit("package.json", cleanPkgJson);
+  assert.equal(cleanPkgRes.blocking.length, 0);
+  assert.equal(cleanPkgRes.warnings.length, 0);
+});
+
+test("post-edit-typecheck-lint partitions edited-file vs cross-file tsc errors mid-refactor", (t) => {
+  const repoDir = makeTempDir(t, "organic-tsc-part-");
+  const srcDir = path.join(repoDir, "src");
+  const tscBinDir = path.join(repoDir, "node_modules", "typescript", "bin");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(tscBinDir, { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+
+  const editedFile = path.join(srcDir, "types.ts");
+  fs.writeFileSync(editedFile, "export interface User { id: string }\n", "utf8");
+
+  const mockTsc = `
+    console.log("src/Consumer.tsx(12,5): error TS2339: Property 'name' does not exist on type 'User'.");
+    process.exit(2);
+  `;
+  fs.writeFileSync(path.join(tscBinDir, "tsc"), mockTsc, "utf8");
+
+  const part = partitionTscDiagnostics(
+    "src/Consumer.tsx(12,5): error TS2339: Property 'name' does not exist on type 'User'.",
+    editedFile,
+    repoDir,
+  );
+  assert.equal(part.editedFileLines.length, 0);
+  assert.equal(part.otherFileLines.length, 1);
+
+  // Mid-refactor edit where only another file fails tsc -> non-blocking exit 0 + warning context
+  const cliRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Edit", tool_input: { file_path: editedFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, GUARDRAIL_SKIP_LINT: "1" },
+  );
+  assert.equal(cliRun.status, 0);
+  const payload = JSON.parse(cliRun.stdout);
+  assert.equal(payload.hookSpecificOutput.hookEventName, "PostToolUse");
+  assert.match(payload.hookSpecificOutput.additionalContext, /downstream files currently have type errors/);
+  assert.match(payload.hookSpecificOutput.additionalContext, /TS2339/);
+});
+
+test("stop-verify blocks leftover Tier 1 issues and cross-file tsc errors while respecting stop_hook_active", (t) => {
+  const repoDir = makeTempDir(t, "organic-stop-");
+  const srcDir = path.join(repoDir, "src");
+  const tscBinDir = path.join(repoDir, "node_modules", "typescript", "bin");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(tscBinDir, { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+
+  const badTestFile = path.join(srcDir, "App.test.tsx");
+  fs.writeFileSync(badTestFile, 'test.only("focused", () => {});\n', "utf8");
+
+  const mockTsc = `
+    if (process.env.MOCK_STOP_TSC === "fail") {
+      console.log("src/Consumer.tsx(8,3): error TS2322: Type 'string' is not assignable to type 'number'.");
+      process.exit(2);
+    }
+    process.exit(0);
+  `;
+  fs.writeFileSync(path.join(tscBinDir, "tsc"), mockTsc, "utf8");
+
+  // 1. Leftover Tier 1 blocking violation -> blocked
+  const tier1Res = evaluateStopVerification(repoDir, {
+    changedFiles: [badTestFile],
+    env: { ...process.env, MOCK_STOP_TSC: "pass" },
+  });
+  assert.equal(tier1Res.blocked, true);
+  assert.ok(tier1Res.issues.some((i) => i.includes("no-focused-test")));
+
+  // 2. Clean file with cross-file tsc failure -> blocked
+  const cleanTsFile = path.join(srcDir, "types.ts");
+  fs.writeFileSync(cleanTsFile, "export type Id = string;\n", "utf8");
+  const tscFailRes = evaluateStopVerification(repoDir, {
+    changedFiles: [cleanTsFile],
+    env: { ...process.env, MOCK_STOP_TSC: "fail" },
+  });
+  assert.equal(tscFailRes.blocked, true);
+  assert.ok(tscFailRes.issues.some((i) => i.includes("TS2322")));
+
+  // 3. Clean file + passing tsc -> allowed
+  const passRes = evaluateStopVerification(repoDir, {
+    changedFiles: [cleanTsFile],
+    env: { ...process.env, MOCK_STOP_TSC: "pass" },
+  });
+  assert.equal(passRes.blocked, false);
+
+  // 4. GUARDRAIL_SKIP_STOP=1 skips cleanly
+  const skipRes = evaluateStopVerification(repoDir, {
+    changedFiles: [badTestFile],
+    env: { ...process.env, GUARDRAIL_SKIP_STOP: "1" },
+  });
+  assert.equal(skipRes.skipped, true);
+  assert.equal(skipRes.blocked, false);
+
+  // 5. CLI honors stop_hook_active: true to prevent Stop loops
+  const loopSafeRun = runHookCli(
+    STOP_HOOK_PATH,
+    { hook_event_name: "Stop", stop_hook_active: true, cwd: repoDir },
+    { CLAUDE_PROJECT_DIR: repoDir },
+  );
+  assert.equal(loopSafeRun.status, 0);
+});
+
+test("validate-rules validates .claude/agents/*.md metadata, index sync, and Stop hook config", (t) => {
+  const dir = makeTempDir(t, "organic-agent-val-");
+  fs.mkdirSync(path.join(dir, ".claude", "rules"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".claude", "hooks"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".claude", "agents"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(dir, ".claude", "rules", "core-workflow.md"),
+    `${Array.from({ length: 12 }, (_, i) => (i === 0 ? "# Core" : `- Rule ${i}`)).join("\n")}\n`,
+    "utf8",
+  );
+  fs.writeFileSync(path.join(dir, ".claude", "hooks", "stop.mjs"), "process.exit(0);\n", "utf8");
+  fs.writeFileSync(
+    path.join(dir, ".claude", "settings.json"),
+    JSON.stringify({
+      hooks: {
+        Stop: [
+          {
+            hooks: [{ type: "command", command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/stop.mjs"' }],
+          },
+        ],
+      },
+    }),
+    "utf8",
+  );
+
+  // Bad agent: mismatched name + missing description + missing from CLAUDE.md and README.md
+  fs.writeFileSync(
+    path.join(dir, ".claude", "agents", "my-reviewer.md"),
+    [
+      "---",
+      "name: wrong-name",
+      "tools: Read, Grep",
+      "---",
+      "# Reviewer",
+      ...Array.from({ length: 8 }, (_, i) => `- Check ${i}`),
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(dir, "CLAUDE.md"), "# Kit\n- `.claude/rules/core-workflow.md`\n", "utf8");
+  fs.writeFileSync(path.join(dir, "README.md"), "# Kit\ncore-workflow.md\n", "utf8");
+
+  const bad = validateRepository(dir);
+  assert.equal(bad.ok, false);
+  assert.ok(bad.errors.some((e) => e.includes("must match filename")));
+  assert.ok(bad.errors.some((e) => e.includes("Missing required non-empty `description:`")));
+  assert.ok(bad.errors.some((e) => e.includes("Specialized Subagents index is missing")));
+  assert.ok(bad.errors.some((e) => e.includes("does not list subagent `my-reviewer.md`")));
+
+  // Fix agent + sync docs -> passes cleanly (including matcherless Stop hook)
+  fs.writeFileSync(
+    path.join(dir, ".claude", "agents", "my-reviewer.md"),
+    [
+      "---",
+      "name: my-reviewer",
+      "description: Read-only React reviewer.",
+      "tools: Read, Grep",
+      "---",
+      "# Reviewer",
+      ...Array.from({ length: 8 }, (_, i) => `- Check ${i}`),
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(dir, "CLAUDE.md"),
+    "# Kit\n- `.claude/rules/core-workflow.md`\n- `.claude/agents/my-reviewer.md`\n",
+    "utf8",
+  );
+  fs.writeFileSync(path.join(dir, "README.md"), "# Kit\ncore-workflow.md\nmy-reviewer.md\n", "utf8");
+
+  const good = validateRepository(dir);
+  assert.equal(good.ok, true, `Unexpected validator errors:\n${good.errors.join("\n")}`);
+  assert.deepEqual(good.checkedAgents, [".claude/agents/my-reviewer.md"]);
 });

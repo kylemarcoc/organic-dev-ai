@@ -10,11 +10,15 @@ organic-dev-ai/
 ├── README.md                                # Adoption and customization guide
 ├── package.json                             # Zero-dependency scripts (validate, test, check)
 ├── .claude/
-│   ├── settings.json                        # Cross-platform Claude Code hook wiring
+│   ├── settings.json                        # Cross-platform Claude Code hook wiring (PreToolUse, PostToolUse, Stop)
 │   ├── hooks/
-│   │   ├── pre-tool-guard.mjs               # PreToolUse hard-block hook (git safety & .env protection)
+│   │   ├── pre-tool-guard.mjs               # PreToolUse hard-block hook (git safety, .env, lockfiles, publish/delete)
 │   │   ├── post-edit-guard.mjs              # PostToolUse tiered static code guardrail hook
-│   │   └── post-edit-typecheck-lint.mjs     # PostToolUse auto-detecting local ESLint + tsc hook
+│   │   ├── post-edit-typecheck-lint.mjs     # PostToolUse auto-detecting local ESLint + tsc hook
+│   │   ├── stop-verify.mjs                  # Stop loop-safe final verification hook (changed files + full tsc)
+│   │   └── checks/
+│   │       ├── tokenizer.mjs                # Shared zero-dep JS/TS tokenizer & component/JSX helpers
+│   │       └── react-extended-checks.mjs    # React 19, TanStack v5, Router v7, A11y, Zod v4 & package.json checks
 │   ├── rules/
 │   │   ├── core-workflow.md                 # Always loaded (no paths frontmatter)
 │   │   ├── architecture.md                  # Scoped to feature-first app/, features/, shared/ modules
@@ -23,24 +27,29 @@ organic-dev-ai/
 │   │   ├── react-router.md                  # Scoped to React Router v7 router, routes, JSX/TSX
 │   │   ├── accessibility.md                 # Scoped to JSX/TSX, HTML, and CSS SPA accessibility
 │   │   ├── error-handling.md                # Scoped to Error Boundaries, async UI, HTTP client, logging
+│   │   ├── auth.md                          # Scoped to auth, session cache isolation, route guards, CSRF & RBAC
 │   │   ├── tanstack-query.md                # Scoped to React components, hooks, query/API modules
-│   │   ├── zustand.md                       # Scoped to store and slice modules
+│   │   ├── zustand.md                       # Scoped to store, slice, and JSX/TSX consumer modules
 │   │   ├── react-hook-form.md               # Scoped to React components, hooks, form/schema modules
-│   │   ├── zod.md                           # Scoped to schema, API, config, and form modules
+│   │   ├── zod.md                           # Scoped to schema, API, config, form, and route modules
 │   │   ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
 │   │   ├── security.md                      # Scoped to app code, HTML, config, deps, env
 │   │   ├── performance.md                   # Scoped to app code, CSS, HTML, Vite config
 │   │   └── testing.md                       # Scoped to Vitest & Playwright test files
-│   └── skills/
-│       ├── scaffold-react-app/
-│       │   ├── SKILL.md                     # /scaffold-react-app user-only greenfield setup workflow
-│       │   └── scripts/scaffold.mjs         # Deterministic zero-dep React + Vite project generator
-│       └── add-feature/
-│           ├── SKILL.md                     # /add-feature vertical-slice feature workflow
-│           └── scripts/create-slice.mjs     # Deterministic vertical-slice file generator
+│   ├── skills/
+│   │   ├── scaffold-react-app/
+│   │   │   ├── SKILL.md                     # /scaffold-react-app user-only greenfield setup workflow
+│   │   │   └── scripts/scaffold.mjs         # Deterministic zero-dep React + Vite project generator
+│   │   └── add-feature/
+│   │       ├── SKILL.md                     # /add-feature vertical-slice feature workflow
+│   │       └── scripts/create-slice.mjs     # Deterministic vertical-slice file generator
+│   └── agents/
+│       ├── react-reviewer.md                # Read-only React 19, state-boundary, and architecture reviewer
+│       ├── security-a11y-auditor.md         # Read-only frontend security, auth, and WCAG 2.2 AA auditor
+│       └── test-reviewer.md                 # Read-only Vitest/RTL & Playwright test quality reviewer
 ├── templates/
 │   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y, layer boundaries)
-│   └── tsconfig.strict.json                 # Strict TypeScript compiler baseline for Vite + React
+│   └── tsconfig.strict.json                 # Strict TypeScript 5.8+ compiler baseline (`erasableSyntaxOnly`, `noImplicitReturns`)
 └── scripts/
     ├── validate-rules.mjs                   # Deterministic validator for this rule kit
     └── test-guardrails.mjs                  # node:test suite for hooks and validator
@@ -52,7 +61,8 @@ organic-dev-ai/
 2. **Unscoped rules** (`.claude/rules/core-workflow.md`) have no `paths:` YAML frontmatter, so Claude Code loads them in every session.
 3. **Path-scoped rules** declare a `paths:` YAML frontmatter array and load automatically whenever Claude Code works on matching files.
 4. **Reusable skills** (`.claude/skills/<name>/SKILL.md`) use progressive disclosure—Claude Code loads only their `name` and `description` at startup and pulls in full workflow instructions on demand or when invoked via `/<name>`.
-5. **Deterministic hooks** (`.claude/settings.json` + `.claude/hooks/*.mjs`) run automatically via Node.js on `PreToolUse` and `PostToolUse` events—no `npm install` required in target repos.
+5. **Specialized subagents** (`.claude/agents/*.md`) provide fresh-context, read-only audits (`react-reviewer`, `security-a11y-auditor`, `test-reviewer`) without polluting the main session.
+6. **Deterministic hooks** (`.claude/settings.json` + `.claude/hooks/*.mjs`) run automatically via Node.js on `PreToolUse`, `PostToolUse`, and `Stop` events—no `npm install` required in target repos.
 
 > **Important:** Claude Code matches scoped rules using the `paths:` frontmatter key (keys like `globs:` are ignored). All `paths:` patterns in this repo are directory-agnostic (`**/*.tsx`, `**/*.test.*`, etc.) so they work in both single-package repos and monorepos.
 
@@ -60,14 +70,15 @@ organic-dev-ai/
 
 Markdown rules guide engineering judgment, while hooks enforce mechanical invariants deterministically:
 
-- **`PreToolUse` (`.claude/hooks/pre-tool-guard.mjs`)** — Hard-blocks (`exit 2`) destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`) and reading, editing, or staging real `.env` files (while allowing `.env.example`, `.env.sample`, and `.env.template`).
-- **`PostToolUse` (`.claude/hooks/post-edit-guard.mjs`)** — Runs tiered static checks after `Edit`, `Write`, or `MultiEdit`:
-  - **Tier 1 (Hard Block, `exit 2`)**: Hardcoded secrets/private keys, `VITE_*` secret-named env vars, unsafe DOM/code sinks (`dangerouslySetInnerHTML` without `DOMPurify.sanitize`, `innerHTML`, `outerHTML`, `document.write`, `eval`, `new Function`), `javascript:` URLs, `@ts-ignore`, `eslint-disable` comments targeting `react-hooks/*` or `@tanstack/query/*`, `async` `useEffect`/`useLayoutEffect` callbacks, removed React 19 `ReactDOM.render`/`hydrate`/`findDOMNode`, `React.lazy()` inside components, TanStack Query v4 positional array args, Zustand v4 2nd-arg equality functions, unwrapped object/array selectors, & `create()` inside React components, React Hook Form v6 `ref={register}` & `useFieldArray` index keys, Zod `z.any()` & `z.coerce.boolean()`, Playwright `waitForTimeout(...)` & focused tests (`.only`/`fit`/`fdescribe`), circular runtime dependencies, and architecture import-direction violations (`src/shared` -> `features`/`app`, `src/features` -> `app`, sibling cross-feature imports, and `api/`/`lib/` -> `components/`).
-  - **Tier 2 (Structured Warning, `exit 0` + `additionalContext`)**: Explicit `any`, empty `catch` blocks, `process.env` in client `src/`, stray `console.log` in client `src/`, nested component definitions inside components, `useEffect`/`useLayoutEffect` missing dependency arrays, legacy `react-router-dom` / v5 router imports, Tailwind v3 `@tailwind` directives, `outline-none` without visible focus replacement, positive `tabIndex`, auth tokens/secrets written to `localStorage`/`sessionStorage`, `target="_blank"` missing `noopener`, dynamic Tailwind template class fragments, CSS `!important`, `setTimeout` test sleeps, unscoped `invalidateQueries()`, unscoped Zustand `use*Store()` calls, Zustand `persist(...)` missing `partialize`, React Hook Form unscoped `watch()`, `useForm(...)` missing `defaultValues`/`values`, inline `register` validation rules alongside a schema `resolver`, deprecated Zod v3 APIs (`z.nativeEnum`, chained `z.string().email()/url()/uuid()/datetime()`, `.merge()`), Zod `.passthrough()` / `z.looseObject()`, `react` in `lib/`/`*.schemas.*`, wildcard `export *` barrels, raw `fetch()` in feature components, unshaken `lodash` / icon namespace imports, and render-blocking external HTML `<script src>` tags.
+- **`PreToolUse` (`.claude/hooks/pre-tool-guard.mjs`)** — Hard-blocks (`exit 2`) destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`, `commit`/`push --no-verify`), reading/grepping/editing/staging/dumping real `.env` files (while allowing `.env.example`, `.env.sample`, and `.env.template`), hand-editing package lockfiles, unapproved `publish` commands (without `--dry-run`), and catastrophic recursive deletes on root/core directories.
+- **`PostToolUse` (`.claude/hooks/post-edit-guard.mjs` + `.claude/hooks/checks/*.mjs`)** — Runs tiered static checks after `Edit`, `Write`, or `MultiEdit`:
+  - **Tier 1 (Hard Block, `exit 2`)**: Hardcoded secrets/private keys, `VITE_*` secret-named env vars, unsafe DOM/code sinks (`dangerouslySetInnerHTML` without `DOMPurify.sanitize`, `innerHTML`, `outerHTML`, `document.write`, `eval`, `new Function`), `javascript:` URLs, `@ts-ignore`, `eslint-disable` comments targeting `react-hooks/*` or `@tanstack/query/*`, `async` `useEffect`/`useLayoutEffect` callbacks, removed React 19 `ReactDOM.render`/`hydrate`/`findDOMNode` & function-component `.defaultProps`/`.propTypes`, `React.lazy()` & `new QueryClient()` inside components, TanStack Query v4 positional array args & removed `useQuery` `onSuccess`/`onError`/`onSettled`/`keepPreviousData`, Zustand v4 2nd-arg equality functions, unwrapped object/array selectors, & `create()` inside React components, React Hook Form v6 `ref={register}` & `useFieldArray` index keys, Zod `z.any()`, `z.coerce.boolean()`, & removed `.error.errors`, Playwright `waitForTimeout(...)` & focused tests (`.only`/`fit`/`fdescribe`), circular runtime dependencies, and architecture import-direction violations (`src/shared` -> `features`/`app`, `src/features` -> `app`, sibling cross-feature imports, and `api/`/`lib/` -> `components/`).
+  - **Tier 2 (Structured Warning, `exit 0` + `additionalContext`)**: Explicit `any`, empty `catch` blocks, `process.env` in client `src/`, stray `console.log` in client `src/`, nested component definitions, deprecated React 19 `forwardRef`, `useEffect`/`useLayoutEffect` missing dependency arrays or uncleaned listeners/timers/observers/object URLs, leaked numeric `&&` renders, unstable Context `value={{ ... }}`, general `.map(...)` array-index keys, native `<button>` missing explicit `type`, internal `<a href="/...">`/`location.href` SPA breaks, legacy `react-router-dom`/v5 router imports, Tailwind v3 `@tailwind` directives, `outline-none` without visible focus replacement, positive `tabIndex`, auth tokens/secrets written to `localStorage`/`sessionStorage`, `target="_blank"` missing `noopener`, dynamic Tailwind template class fragments, CSS `!important`, `setTimeout` test sleeps, unscoped `invalidateQueries()`, unscoped Zustand `use*Store()` calls, Zustand `persist(...)` missing `partialize`, React Hook Form unscoped `watch()`, `useForm(...)` missing `defaultValues`/`values`, inline `register` validation rules alongside a schema `resolver`, deprecated Zod v3 APIs (`.format()`/`.flatten()`, `z.nativeEnum`, chained `z.string().email()/url()/uuid()/datetime()`, `.merge()`, `z.coerce.number()`, `.passthrough()`/`z.looseObject()`), `react` in `lib/`/`*.schemas.*`, wildcard `export *` barrels, raw `fetch()` in feature components, unshaken `lodash`/icon namespace imports, render-blocking external HTML `<script src>` tags, and legacy/incompatible dependencies in `package.json`.
 - **`PostToolUse` (`.claude/hooks/post-edit-typecheck-lint.mjs`)** — Auto-detects the target project's local `eslint` and `tsc` (`tsconfig.json`) binaries (walking upward for monorepo support):
-  - Hard-blocks (`exit 2`) on ESLint errors and `tsc --noEmit` type errors, enforcing Rules of Hooks, `exhaustive-deps`, `jsx-a11y`, `no-floating-promises`, `import type`, and strict typing deterministically.
-  - Emits non-blocking warnings (`exit 0` + `additionalContext`) for lint warnings or broken local tool configs, and skips silently when ESLint/TypeScript are not installed.
+  - Hard-blocks (`exit 2`) on ESLint errors and `tsc --noEmit` errors in the edited file, while surfacing cross-file downstream TS errors mid-refactor as non-blocking warnings (`exit 0` + `additionalContext`) so multi-file edits are never deadlocked.
+  - Emits non-blocking warnings for lint warnings or broken local tool configs, and skips silently when ESLint/TypeScript are not installed.
   - Set `GUARDRAIL_SKIP_LINT=1` or `GUARDRAIL_SKIP_TYPECHECK=1` to opt out in large monorepos.
+- **`Stop` (`.claude/hooks/stop-verify.mjs`)** — Loop-safe (`stop_hook_active` guard) final gate across git-modified files: hard-blocks (`exit 2`) before completion if any changed file still has Tier 1 blocking violations or project-wide `tsc --noEmit` errors. Set `GUARDRAIL_SKIP_STOP=1` to opt out.
 - **Inline Escape Hatch**: For legitimate exceptions, add a reason-bearing comment on the same or preceding line:
   ```ts
   // guardrail-ignore no-unsafe-dom-sink: sanitized with DOMPurify allowlist
@@ -77,16 +88,24 @@ Markdown rules guide engineering judgment, while hooks enforce mechanical invari
 
 Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim prose steps with deterministic zero-dependency Node generator scripts (`scripts/*.mjs`):
 
-- **`/scaffold-react-app <app-name> [--starter <feature>] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow that runs `scripts/scaffold.mjs` to deterministically generate a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Vitest/Playwright app wired with `organic-dev-ai` guardrails.
+- **`/scaffold-react-app <app-name> [--starter <feature>] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow that runs `scripts/scaffold.mjs` to deterministically generate a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod app wired with `organic-dev-ai` guardrails.
 - **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, stamps vertical-slice boilerplate via `scripts/create-slice.mjs`, implements and wires domain logic/tests against `.claude/rules/*.md`, and runs verification gates.
+
+## Specialized Subagents
+
+Read-only review agents live in `.claude/agents/*.md` and run in isolated context for unbiased verification before merge:
+
+- **`react-reviewer`** (`.claude/agents/react-reviewer.md`) — Audits React 19 render purity/effects, TanStack Query v5, Zustand v5, Router v7, and feature-first architecture boundaries.
+- **`security-a11y-auditor`** (`.claude/agents/security-a11y-auditor.md`) — Audits XSS sinks, auth/session logout cache isolation, CSRF, CSP/SRI, and WCAG 2.2 AA semantics/keyboard/focus/ARIA.
+- **`test-reviewer`** (`.claude/agents/test-reviewer.md`) — Audits Vitest/RTL & Playwright suites for behavior-first contracts, accessible locators, 4-state UI coverage, MSW isolation, and flake risks.
 
 ## Adopting Into a Project
 
-1. Copy `.claude/` (includes `.claude/rules/`, `.claude/skills/`, and deterministic `.claude/hooks/` + `.claude/settings.json`) into the root of your target repository. *(If you only want Markdown rules without hooks, copy `.claude/rules/` only.)*
-2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index and Deterministic Hooks sections into your existing `CLAUDE.md`).
+1. Copy `.claude/` (includes `.claude/rules/`, `.claude/skills/`, `.claude/agents/`, and deterministic `.claude/hooks/` + `.claude/settings.json`) into the root of your target repository. *(If you only want Markdown rules without hooks, copy `.claude/rules/` only.)*
+2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index, Subagents, and Deterministic Hooks sections into your existing `CLAUDE.md`).
 3. *(Optional, recommended for full AST + type determinism)* Copy `templates/eslint.config.mjs` (and merge/copy `templates/tsconfig.strict.json` into `tsconfig.json`) into your target project, then install the ESLint devDependencies:
    ```bash
-   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y
+   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y @eslint-react/eslint-plugin @tanstack/eslint-plugin-query
    ```
    Once installed, `.claude/hooks/post-edit-typecheck-lint.mjs` automatically detects and enforces them after every edit.
 4. Add project-specific commands (dev, build, lint, test) to your target repo's `CLAUDE.md`.
@@ -96,7 +115,7 @@ Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim p
 
 - **Adjust scope:** Edit the `paths:` list in any `.claude/rules/*.md` file to narrow or widen where it triggers (for example, prefixing with `apps/web/` in a polyglot monorepo).
 - **Keep rules sharp:** Aim for ~40–100 lines per rule file and < 150 lines in `CLAUDE.md` so Claude Code follows every constraint reliably.
-- **Validate locally:** Run `npm run check` (or `node scripts/validate-rules.mjs` and `node --test scripts/test-guardrails.mjs`) to deterministically verify rule frontmatter, index sync, hook wiring, and hook behavior.
+- **Validate locally:** Run `npm run check` (or `node scripts/validate-rules.mjs` and `node --test scripts/test-guardrails.mjs`) to deterministically verify rule/skill/subagent frontmatter, index sync, hook wiring, and hook behavior.
 - **Verify in Claude Code:** Open your repository in Claude Code and run `/memory` to confirm `CLAUDE.md` and `.claude/rules/*.md` are discovered.
 
 ## Roadmap
@@ -104,4 +123,4 @@ Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim p
 - **Milestone 1 (Complete):** Core Markdown guardrails (`CLAUDE.md` + `.claude/rules/*.md`).
 - **Milestone 2 (Complete):** Deterministic `.claude/settings.json` hooks (`.claude/hooks/*.mjs`) and rule-kit validator (`scripts/validate-rules.mjs`).
 - **Milestone 3 (Complete):** Reusable Claude Code skills (`.claude/skills/scaffold-react-app` and `.claude/skills/add-feature`).
-- **Next Milestones:** Specialized subagents.
+- **Milestone 4 (Complete):** Specialized read-only review subagents (`.claude/agents/*.md`), `Stop` verification hook, and modular React 19 / Auth / WCAG 2.2 AA checks.
