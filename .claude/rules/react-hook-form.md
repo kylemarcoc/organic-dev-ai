@@ -1,19 +1,16 @@
 ---
 paths:
-  - "**/*.tsx"
-  - "**/*.jsx"
-  - "**/use*.ts"
-  - "**/forms/**/*.ts"
-  - "**/*form*.ts"
-  - "**/*.schemas.ts"
-  - "**/*.schema.ts"
+  - "**/forms/**/*.{ts,tsx,js,jsx}"
+  - "**/*Form.{ts,tsx,js,jsx}"
+  - "**/*Form/**/*.{ts,tsx,js,jsx}"
+  - "**/*-form.{ts,tsx,js,jsx}"
+  - "**/*.form.{ts,tsx,js,jsx}"
 ---
 
 # React Hook Form
 
 ## Schema & Type Discipline
 - Validate forms with a Zod schema via `zodResolver(schema)` from `@hookform/resolvers/zod` as the single source of truth; do not combine a schema `resolver` with inline `register(..., { required, pattern, minLength, validate })` rules (RHF ignores inline validation rules when a resolver is active).
-- Derive form types from the schema (`z.input<typeof schema>` for input values and `z.output<typeof schema>` / `z.infer<typeof schema>` for validated submit output when transforms or coercion differ) rather than duplicating manual interfaces.
 - Always provide complete, typed `defaultValues` (or reactive `values` for server-backed forms) to `useForm(...)` so inputs never switch between uncontrolled (`undefined`) and controlled state and `isDirty`/`reset()` stay reliable.
 
 ## Registration, Controlled Inputs & Field Arrays

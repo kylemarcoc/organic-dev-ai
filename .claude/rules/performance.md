@@ -1,9 +1,9 @@
 ---
 paths:
-  - "**/*.ts"
   - "**/*.tsx"
-  - "**/*.js"
   - "**/*.jsx"
+  - "**/api/**/*.{ts,js}"
+  - "**/use*.{ts,js}"
   - "**/*.css"
   - "**/*.html"
   - "vite.config.*"
@@ -30,7 +30,5 @@ paths:
 - Avoid render-blocking external `<script src="...">` tags in HTML; use `type="module"`, `defer`, or `async`, and load custom web fonts with `font-display: swap` and only needed weights/subsets.
 - Protect responsiveness (INP): keep input, scroll, and resize handlers lightweight; defer expensive derived updates with `useTransition` or `useDeferredValue`, or debounce/throttle high-frequency work.
 
-## Rendering & Large Lists
-- Never declare a React component inside another component's render body—recreating the component type every render forces full remounts, DOM thrashing, and lost local state.
+## Large Lists
 - Paginate, virtualize (e.g., `@tanstack/react-virtual`), or apply CSS `content-visibility: auto` for long lists and large tables instead of rendering hundreds of DOM nodes eagerly.
-- Keep React Context providers narrowly scoped and separate fast-changing values from stable callbacks so updates do not re-render unrelated subtrees.

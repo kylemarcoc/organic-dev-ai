@@ -24,11 +24,11 @@ paths:
 
 ## Effects & Lifecycle
 - Use `useEffect` strictly to synchronize with external systems (DOM APIs, subscriptions, timers, network requests), never for user-event responses or state derivation.
-- Always supply an intentional dependency array (avoid bare `useEffect(() => { ... })` running on every render) and return a cleanup function for subscriptions, listeners, timers (`setTimeout`/`setInterval`/`requestAnimationFrame`), observers, `Worker`/`BroadcastChannel`/`WebSocket`, `URL.createObjectURL`, and `AbortController` requests.
+- Always supply an intentional dependency array (avoid bare `useEffect(() => { ... })` running on every render) and return a cleanup function for subscriptions, listeners, timers (`setTimeout`/`setInterval`/`requestAnimationFrame`), observers, `Worker`/`BroadcastChannel`/`WebSocket`, and `AbortController` requests.
 - Keep hook dependency arrays honest; fix the underlying structure instead of disabling `react-hooks/*` rules.
 
 ## State, Keys, JSX & Context
-- Keep state as local as possible; lift it only when multiple siblings must share it, and memoize or split Context values rather than passing fresh inline objects (`value={{ ... }}`) on every render.
+- Keep state as local as possible; lift it only when multiple siblings must share it, and memoize or split Context values rather than passing fresh inline objects (`value={{ ... }}`) on every render; keep providers narrowly scoped and separate fast-changing values from stable callbacks.
 - Use stable, unique IDs for list `key` props—never array indices for lists that can reorder, filter, or mutate.
 - Guard numeric conditionals explicitly (`count > 0 ? <Badge /> : null`) instead of `{count && <Badge />}` which leaks `0` into the DOM.
 - Guard standalone mutating action buttons (Pay, Delete, Create) against double-clicks with `isPending` / disabled state—not just form submit buttons.
@@ -36,4 +36,4 @@ paths:
 
 ## Vite Hygiene
 - Access client config exclusively via `import.meta.env.VITE_*` (never `process.env.*` in browser `src/` code), type keys in `src/vite-env.d.ts`, and validate required values at startup.
-- Lazy-load heavy routes or infrequently used views with module-scope `React.lazy` + `<Suspense>` + an Error Boundary, and handle `vite:preloadError` for stale chunks after deployments.
+- Handle `vite:preloadError` so users on stale tabs recover gracefully from redeployed lazy chunks.

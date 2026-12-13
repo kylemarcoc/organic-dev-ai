@@ -6,15 +6,13 @@ paths:
   - "**/*Store*.{ts,tsx,js,jsx}"
   - "**/*slice*.{ts,tsx,js,jsx}"
   - "**/*Slice*.{ts,tsx,js,jsx}"
-  - "**/*.tsx"
-  - "**/*.jsx"
 ---
 
 # Zustand (v5)
 
 ## When to Use (and Not Use) Zustand
 - Reserve Zustand for shared client-only UI/application state (e.g., workspace layout, multi-step drafts, cross-panel selections) that distant components must coordinate.
-- Prefer local `useState`, URL search params for shareable UI state (filters, tabs, pagination), and TanStack Query for async server state—never mirror fetched server data into a Zustand store.
+- Prefer local `useState` when only one component needs the state; shareable UI state belongs in URL search params (`react-router.md`) and server state in TanStack Query (`tanstack-query.md`).
 - Keep stores feature-scoped (`src/features/<name>/store/` or `*.store.ts`) and promote a store to `src/shared/store/` only for genuinely cross-cutting app UI state; never import a sibling feature's store directly.
 
 ## Store Definition & TypeScript (v5)
@@ -31,5 +29,5 @@ paths:
 
 ## Persistence & Testing
 - When using `persist(...)`, always define `partialize` to store only explicit serializable data fields (never functions or ephemeral loading/modal flags) and bump `version` with a `migrate` handler when changing persisted shapes.
-- Never persist auth tokens, passwords, or secrets in `localStorage`/`sessionStorage`; validate untrusted rehydrated payloads at boundaries when integrity matters.
-- Export an initial-state snapshot or `reset()` helper (or instantiate per-test vanilla stores) and reset store state in `beforeEach`/`afterEach` so module-level singletons never leak across Vitest tests.
+- Validate untrusted rehydrated payloads at boundaries when integrity matters; never persist tokens or secrets (`security.md`).
+- Export an initial-state snapshot or `reset()` helper (or support per-test vanilla stores) so tests can reset module-level singletons.

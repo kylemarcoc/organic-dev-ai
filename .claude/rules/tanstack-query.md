@@ -34,6 +34,5 @@ paths:
 - For optimistic updates (`setQueryData`), always `cancelQueries`, snapshot previous data, roll back in `onError`, and `invalidateQueries` in `onSettled`.
 - Return the `invalidateQueries(...)` promise from `onSuccess` when mutation `isPending` should remain `true` until refetches settle.
 
-## Caching & Testing
+## Caching
 - Set `staleTime` intentionally based on data freshness needs rather than blindly disabling `refetchOnWindowFocus` globally.
-- In unit/component tests, create a fresh `QueryClient` per test with `defaultOptions: { queries: { retry: false } }` so cache state never leaks between tests.

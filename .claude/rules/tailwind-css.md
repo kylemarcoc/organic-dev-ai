@@ -22,11 +22,11 @@ paths:
 - Define custom utilities with Tailwind v4 `@utility <name> { ... }` (so variants like `hover:` and `md:` work automatically), and place custom base resets or component classes inside explicit `@layer base` / `@layer components` blocks.
 - Keep repeated multi-class patterns dry through React components rather than sprawling `@apply` chains.
 
-## Responsive, Layout Resilience, Focus & Motion
+## Responsive, Layout Resilience & Motion
 - Style mobile-first and layer responsive breakpoints (`sm:`, `md:`, `lg:`) upward; prefer logical spacing/positioning utilities (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`) over physical `ml-*`/`mr-*` when RTL or multi-locale support applies.
 - Prefer `h-dvh`/`min-h-dvh` over `h-screen`/`min-h-screen` (avoids mobile browser address-bar clipping) and `w-full` over `w-screen` (avoids Windows horizontal scrollbars).
 - Prevent layout blowout on dynamic/translated text: apply `min-w-0` on flex/grid children containing truncating or wrapping text, `break-words`/`truncate` on long unbroken strings (emails, URLs, IDs), and avoid fixed pixel widths on buttons/labels.
 - Keep stacking predictable with tokenized z-index layers or the native Top Layer (`<dialog>.showModal()`, Popover API) instead of arbitrary `z-[9999]`.
 - Never gate essential controls behind hover-only styles (`group-hover:` without focus-within/tap visibility on touch devices).
-- Preserve visible keyboard focus styles (`focus-visible:outline-*` or `focus-visible:ring-*`); never use `outline-none` without a clear `focus-visible:` replacement.
-- Animate compositor-friendly properties (`transform`, `opacity`) instead of layout properties (`width`, `height`, `top`, `left`), and guard non-essential animations with `motion-reduce:`.
+- Animate compositor-friendly properties (`transform`, `opacity`) instead of layout properties (`width`, `height`, `top`, `left`).
+- Focus-visible styles and `motion-reduce:` requirements live in `accessibility.md`.

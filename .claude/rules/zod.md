@@ -4,8 +4,10 @@ paths:
   - "**/*schema*.ts"
   - "**/api/**/*.ts"
   - "**/config/**/*.ts"
-  - "**/forms/**/*.ts"
-  - "**/*form*.ts"
+  - "**/forms/**/*.{ts,tsx}"
+  - "**/*Form.{ts,tsx}"
+  - "**/*-form.{ts,tsx}"
+  - "**/*.form.{ts,tsx}"
   - "**/routes/**/*.{ts,tsx}"
 ---
 
