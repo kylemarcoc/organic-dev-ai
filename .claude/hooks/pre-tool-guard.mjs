@@ -3,6 +3,7 @@
  * Claude Code PreToolUse Guardrail Hook
  *
  * Deterministically blocks high-risk operations before execution:
+ * - Shell checks apply to both the `Bash` and `PowerShell` tools
  * - Reading, grepping, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
  * - Destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`, `--no-verify`)
  * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`)
@@ -18,6 +19,7 @@ import { fileURLToPath } from "node:url";
 
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit"]);
 const WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
+const SHELL_TOOLS = new Set(["Bash", "PowerShell"]);
 const SAFE_ENV_BASENAMES = new Set([".env.example", ".env.sample", ".env.template"]);
 const LOCKFILE_BASENAMES = new Set([
   "package-lock.json",
@@ -326,7 +328,8 @@ function checkEnvReadSegment(segment) {
   // 2. Dumping the full process environment or printing secret-named environment variables
   if (
     /^(?:printenv|env)\s*$/i.test(segment) ||
-    /^(?:Get-ChildItem|gci|ls|dir)\s+env:\s*$/i.test(segment)
+    /^(?:Get-ChildItem|gci|ls|dir|Get-Item|gi)\s+(?:-Path\s+)?env:[\\/]?\*?\s*$/i.test(segment) ||
+    /\[(?:System\.)?Environment\]::GetEnvironmentVariables\s*\(/i.test(segment)
   ) {
     reasons.push(
       "[security.md] Blocked dumping full environment variables. Check specific non-secret keys or `.env.example` instead.",
@@ -344,6 +347,19 @@ function checkEnvReadSegment(segment) {
       );
       return reasons;
     }
+  }
+
+  // PowerShell equivalents of `printenv SECRET`: `Get-Item env:SECRET`, `$env:SECRET`, `echo $env:SECRET`
+  const psEnvItemMatch = segment.match(
+    /^(?:Get-ChildItem|gci|ls|dir|Get-Item|gi|Get-Content|gc|cat|type)\s+(?:-Path\s+)?env:[\\/]?([A-Za-z_]\w*)\s*$/i,
+  );
+  const psEnvVarMatch = segment.match(
+    /^(?:(?:echo|Write-Output|Write-Host)\s+)?["']?\$env:([A-Za-z_]\w*)["']?\s*$/i,
+  );
+  const psSecretVar = psEnvItemMatch?.[1] ?? psEnvVarMatch?.[1];
+  if (psSecretVar && SECRET_ENV_VAR_RE.test(psSecretVar)) {
+    reasons.push(`[security.md] Blocked printing sensitive environment variable \`${psSecretVar}\`.`);
+    return reasons;
   }
 
   // 3. File-reading, searching, or copying commands targeting a real `.env` file
@@ -489,7 +505,7 @@ export function evaluatePreTool(payload, options = {}) {
     }
   }
 
-  if (toolName === "Bash") {
+  if (SHELL_TOOLS.has(toolName)) {
     const command = typeof toolInput.command === "string" ? toolInput.command : "";
     for (const rawSegment of splitShellSegments(command)) {
       const segment = stripLeadingEnvAssignments(rawSegment);

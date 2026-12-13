@@ -81,6 +81,8 @@ const SKIPPED_PATH_SEGMENTS = [
   /(?:^|\/)build\//i,
   /(?:^|\/)\.git\//i,
   /(?:^|\/)\.claude\/hooks\//i,
+  // The kit's own guardrail test suite intentionally embeds violating fixture strings.
+  /(?:^|\/)scripts\/test-guardrails\.mjs$/i,
 ];
 
 const JS_TS_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
@@ -94,6 +96,7 @@ const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
 
 const SECRET_PATTERNS = [
   /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/,
+  /\bsk_(?:live|test)_[A-Za-z0-9]{20,}\b/,
   /\b(?:rk|whsec)_(?:live_|test_)?[A-Za-z0-9_-]{20,}\b/,
   /\bghp_[A-Za-z0-9]{30,}\b/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,

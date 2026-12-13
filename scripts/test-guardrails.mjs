@@ -956,6 +956,9 @@ test("post-edit-guard honors guardrail-ignore only when a reason is provided and
 
   const skippedSelf = evaluatePostEdit(".claude/hooks/post-edit-guard.mjs", "eval('test');");
   assert.equal(skippedSelf.skipped, true);
+  const skippedSuite = evaluatePostEdit("scripts/test-guardrails.mjs", "eval('fixture');");
+  assert.equal(skippedSuite.skipped, true);
+  assert.equal(evaluatePostEdit("src/scripts/test-guardrails.ts", "eval('x');").skipped, false);
 });
 
 test("post-edit-guard blocks circular runtime dependencies across relative, alias, ESM .js, and index imports", (t) => {
@@ -2519,6 +2522,67 @@ test("tokenizer and post-edit-guard handle string block-comment tokens, regex li
   const scssRes = evaluatePostEdit("src/styles/app.scss", ".btn { color: red !important; }\n");
   assert.equal(scssRes.skipped, false);
   assert.ok(scssRes.warnings.some((f) => f.ruleId === "no-css-important"));
+});
+
+test("post-edit-guard detects Stripe secret keys without flagging snake_case identifiers", () => {
+  // Built at runtime so this test file itself never contains a literal key.
+  const body = "4eC39HqLyjWDarjtT1zdp7dc".repeat(2);
+  for (const key of [`sk_${"live"}_${body}`, `sk_${"test"}_${body}`, `rk_${"live"}_${body}`]) {
+    const res = evaluatePostEdit("src/payments.ts", `const key = "${key}";\n`);
+    assert.ok(
+      res.blocking.some((f) => f.ruleId === "no-hardcoded-secrets"),
+      `expected secret block for ${key.slice(0, 8)}...`,
+    );
+  }
+  for (const benign of [
+    "const sk_user_preferences_cache_key_name = 1;",
+    `const publishable = "pk_${"live"}_${body}";`,
+  ]) {
+    const res = evaluatePostEdit("src/payments.ts", `${benign}\n`);
+    assert.equal(
+      res.blocking.some((f) => f.ruleId === "no-hardcoded-secrets"),
+      false,
+      `unexpected secret block for: ${benign}`,
+    );
+  }
+});
+
+test("pre-tool-guard applies shell checks to the PowerShell tool and settings wire PowerShell + permissions.deny", () => {
+  const ps = (command) => evaluatePreTool({ tool_name: "PowerShell", tool_input: { command } }).blocked;
+
+  // Shared shell checks now cover PowerShell
+  assert.equal(ps("git reset --hard"), true);
+  assert.equal(ps("Get-Content .env"), true);
+  assert.equal(ps("Get-Content -Path .\\config\\.env.local"), true);
+  assert.equal(ps("Remove-Item -Recurse -Force .git"), true);
+  assert.equal(ps("npm publish"), true);
+  assert.equal(ps("Get-Content .env.example"), false);
+  assert.equal(ps("git status"), false);
+
+  // PowerShell environment dumps and secret variable reads
+  assert.equal(ps("Get-ChildItem env:"), true);
+  assert.equal(ps("gci Env:\\"), true);
+  assert.equal(ps("Get-Item env:*"), true);
+  assert.equal(ps("[System.Environment]::GetEnvironmentVariables()"), true);
+  assert.equal(ps("$env:STRIPE_SECRET_KEY"), true);
+  assert.equal(ps("Write-Output $env:GITHUB_TOKEN"), true);
+  assert.equal(ps("Get-Item env:DATABASE_PASSWORD"), true);
+  assert.equal(ps("$env:NODE_ENV"), false);
+  assert.equal(ps("Get-Item env:PATH"), false);
+
+  // settings.json routes PowerShell through the hook and denies .env/lockfile access natively
+  const settings = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".claude", "settings.json"), "utf8"));
+  const preMatchers = settings.hooks.PreToolUse.map((entry) => entry.matcher.split("|"));
+  assert.ok(preMatchers.some((tools) => tools.includes("PowerShell") && tools.includes("Bash")));
+  const deny = settings.permissions?.deny ?? [];
+  for (const rule of ["Read(**/.env)", "Read(**/.env.local)", "Edit(**/.env)", "Edit(**/package-lock.json)"]) {
+    assert.ok(deny.includes(rule), `missing permissions.deny rule ${rule}`);
+  }
+  assert.equal(
+    deny.some((rule) => /\.env\.(?:example|sample|template)/.test(rule) || rule === "Read(**/.env.*)"),
+    false,
+    "deny rules must not block safe .env templates (deny overrides allow)",
+  );
 });
 
 test("post-edit-guard enforces modern React 19, security/auth, a11y, layout, erasableSyntaxOnly, UTC date, and test checks", () => {
