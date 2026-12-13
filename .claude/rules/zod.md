@@ -6,6 +6,7 @@ paths:
   - "**/config/**/*.ts"
   - "**/forms/**/*.ts"
   - "**/*form*.ts"
+  - "**/routes/**/*.{ts,tsx}"
 ---
 
 # Zod (v4)
@@ -23,6 +24,6 @@ paths:
 
 ## Parsing, Coercion & Unions
 - Use `.safeParse()` at untrusted UI, URL search-param, `localStorage`, and `JSON.parse` boundaries so invalid input is handled gracefully; reserve `.parse()` for centralized boundary modules (`shared/api/http.ts`, `shared/config/env.ts`) that intentionally throw on contract violations.
-- Never use `z.coerce.boolean()` on string inputs (`"false"` and `"0"` coerce to `true`); use `z.stringbool()` for env/query flags or explicit boolean parsing.
+- Never use `z.coerce.boolean()` on string inputs (`"false"` and `"0"` coerce to `true`); use `z.stringbool()` for env/query flags or explicit boolean parsing. Guard `z.coerce.number()` on form strings (empty string `""` coerces to `0`) by rejecting blank strings or using explicit `z.preprocess`.
 - Model tagged multi-variant shapes with `z.discriminatedUnion("type", [...])` rather than flat `z.union([...])` for clearer error paths and faster matching.
 - Keep `.refine()`, `.superRefine()`, and `.transform()` synchronous unless callers invoke `.parseAsync()` / `.safeParseAsync()` (synchronous `.parse()` / `.safeParse()` throws on async refinements).

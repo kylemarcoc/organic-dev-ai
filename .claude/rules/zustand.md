@@ -6,6 +6,8 @@ paths:
   - "**/*Store*.{ts,tsx,js,jsx}"
   - "**/*slice*.{ts,tsx,js,jsx}"
   - "**/*Slice*.{ts,tsx,js,jsx}"
+  - "**/*.tsx"
+  - "**/*.jsx"
 ---
 
 # Zustand (v5)

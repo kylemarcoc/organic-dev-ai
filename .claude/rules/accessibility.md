@@ -11,7 +11,7 @@ paths:
 ## Semantic Controls & Landmarks
 - Prefer native semantic HTML (`<button>`, `<a>`, `<label>`, `<main>`, `<nav>`, `<header>`, `<footer>`, `<dialog>`) over clickable `<div>` or `<span>` elements.
 - Always specify `type="button"` on non-submit `<button>` elements inside a `<form>` so they do not accidentally submit the form.
-- Maintain a single `<main>` landmark and logical heading hierarchy (`<h1>` -> `<h2>` -> `<h3>`) per view, with a visible-on-focus skip link for keyboard users.
+- Maintain a single `<main>` landmark, logical heading hierarchy (`<h1>` -> `<h2>` -> `<h3>`), a visible-on-focus skip link, and a unique route `<title>` (via React 19 `<title>` hoisting or router metadata) per view so screen readers announce page changes.
 
 ## Keyboard & Focus Management
 - Every interactive control must be keyboard-operable (`Tab`, `Enter`, `Space`, `Escape`, arrow keys for composite widgets) with a visible `focus-visible` indicator.
@@ -25,6 +25,7 @@ paths:
 
 ## Labels, Live Regions & Verification
 - Every icon-only button must declare an accessible name (`aria-label` or visually hidden text); every form input needs an associated `<label>`; every non-decorative image needs meaningful `alt` text (`alt=""` for decorative images).
+- Keep composite widget and navigation ARIA state synchronized (`aria-current="page"` on active nav links, `aria-expanded` + `aria-controls` on disclosures/menus, `aria-selected` on tabs).
 - Announce asynchronous status updates (toasts, save confirmations, live filter counts) with `role="status"` / `aria-live="polite"`, and urgent errors with `role="alert"`.
-- Maintain WCAG AA color contrast and respect `prefers-reduced-motion` (`motion-reduce:`).
+- Maintain WCAG 2.2 AA standards: minimum AA color contrast, at least `24x24px` interactive touch targets, and `prefers-reduced-motion` (`motion-reduce:`) support.
 - Verify core views and interactive dialogs with automated accessibility checks (`vitest-axe` in component tests or `@axe-core/playwright` in E2E tests).

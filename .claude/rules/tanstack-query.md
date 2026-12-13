@@ -22,7 +22,8 @@ paths:
 - Never instantiate `new QueryClient()` directly inside a component render body; define it at module scope or initialize it lazily via `useState(() => new QueryClient(...))`.
 
 ## v5 API & Cancellation Discipline
-- Always use TanStack Query v5 single-object signatures (`useQuery({ queryKey, queryFn })`, `useMutation({ mutationFn })`, `invalidateQueries({ queryKey })`); never use removed v4 positional array arguments or `onSuccess`/`onError`/`onSettled` callbacks on `useQuery`.
+- Always use TanStack Query v5 single-object signatures (`useQuery({ queryKey, queryFn })`, `useMutation({ mutationFn })`, `invalidateQueries({ queryKey })`); never use removed v4 positional array arguments, `onSuccess`/`onError`/`onSettled` callbacks on `useQuery`, or `keepPreviousData: true` (use `placeholderData: keepPreviousData`).
+- Use `skipToken` for conditionally disabled queries with non-nullable parameters, and pair `useSuspenseQuery` with `<QueryErrorResetBoundary>` + an Error Boundary so retry recovers cleanly.
 - Check `isPending` (not `isLoading`) for missing-data/mutation pending states; reserve `isLoading` for `isPending && isFetching`.
 - Forward `({ signal })` from `queryFn` to `fetch` or your HTTP client so superseded or unmounted requests cancel cleanly.
 - Never return `undefined` from `queryFn`; throw an `Error` on failure or return `null` for intentional empty responses.

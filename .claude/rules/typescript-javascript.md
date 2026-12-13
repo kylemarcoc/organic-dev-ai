@@ -13,6 +13,7 @@ paths:
 
 ## Type Safety
 - Treat TypeScript `strict: true` as the baseline; do not weaken `tsconfig` compiler options to silence errors.
+- Keep code compatible with `erasableSyntaxOnly: true` (avoid TypeScript `enum`, `namespace`, and constructor parameter properties; prefer `as const` objects and string literal unions).
 - Avoid `any`. Use `unknown` and narrow with type guards, discriminated unions, or schema validation.
 - Avoid non-null assertions (`!`), `@ts-ignore`, and unsafe `as` casts. If an escape hatch is unavoidable, use `@ts-expect-error` or a brief comment explaining the invariant.
 - Use `import type` for type-only imports so runtime bundles stay clean.
@@ -20,6 +21,7 @@ paths:
 ## Runtime Boundaries
 - TypeScript types disappear at runtime. Validate all untrusted inputs—API responses, URL params, `JSON.parse`, `localStorage`, and environment variables—at the boundary before trusting their shape.
 - Model multi-state flows (loading/error/ready, result types) with discriminated unions rather than bags of optional booleans.
+- Format dates, times, and numbers with explicit `Intl.DateTimeFormat` / `Intl.NumberFormat` options; avoid `new Date("YYYY-MM-DD")` local-vs-UTC off-by-one bugs and compute currency in integer minor units rather than floating-point numbers.
 
 ## Immutability & Module Hygiene
 - Default to `const` and pure transformations; never mutate function parameters or shared state in place.
