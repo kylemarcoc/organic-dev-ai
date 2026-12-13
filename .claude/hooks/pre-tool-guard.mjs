@@ -45,6 +45,57 @@ const CRITICAL_DELETE_TARGETS = new Set([
   ".claude/",
 ]);
 
+const SECRET_ENV_VAR_RE =
+  /(?:SECRET|TOKEN|KEY|PASS(?:WORD|WD)?|AUTH|CREDENTIAL|DSN|PRIVATE|JWT|COOKIE)/i;
+const SELF_GUARDRAIL_PATH_RE = /(?:^|\/)\.claude\/(?:settings\.json|hooks\/)/i;
+
+/**
+ * Checks whether a path targets guardrail configuration or hook scripts.
+ * @param {string} targetPath
+ * @returns {boolean}
+ */
+export function isSelfGuardrailPath(targetPath) {
+  if (!targetPath || typeof targetPath !== "string") {
+    return false;
+  }
+  const normalized = targetPath.replace(/\\/g, "/").trim().replace(/^["']|["']$/g, "");
+  return SELF_GUARDRAIL_PATH_RE.test(normalized);
+}
+
+/**
+ * Checks whether a glob pattern targets real `.env` files.
+ * @param {string} globPattern
+ * @returns {boolean}
+ */
+function isBlockedEnvGlob(globPattern) {
+  if (!globPattern || typeof globPattern !== "string") {
+    return false;
+  }
+  const normalized = globPattern.replace(/\\/g, "/").trim();
+  const base = path.posix.basename(normalized).toLowerCase();
+  if (SAFE_ENV_BASENAMES.has(base)) {
+    return false;
+  }
+  if (isBlockedEnvPath(normalized.replace(/^\*\*\//, ""))) {
+    return true;
+  }
+  // Catch wildcard globs like `*.env*`, `**/.env*`, `{.env,.env.local}`
+  return /(?:^|[/{,*?])\.env(?:$|[.*},?])/i.test(normalized);
+}
+
+/**
+ * Normalizes a delete target path so `./src` and `./.git` match critical targets.
+ * @param {string} rawTarget
+ * @returns {string}
+ */
+function normalizeDeleteTarget(rawTarget) {
+  const cleaned = rawTarget.replace(/^["']|["']$/g, "").replace(/\\/g, "/").trim();
+  if (CRITICAL_DELETE_TARGETS.has(cleaned)) {
+    return cleaned;
+  }
+  const stripped = cleaned.replace(/^(?:\.\/)+/, "");
+  return stripped || ".";
+}
 /**
  * Checks whether a path targets a package manager lockfile.
  * @param {string} targetPath
@@ -187,16 +238,32 @@ function checkGitSegment(segment) {
 
   if (
     subcommand === "push" &&
-    rest.some((t) => t === "--force" || t === "-f" || /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t))
+    rest.some(
+      (t) =>
+        t === "--force" ||
+        t === "-f" ||
+        /^-[a-zA-Z]*f[a-zA-Z]*$/.test(t) ||
+        (!t.startsWith("-") && t.startsWith("+") && t.length > 1),
+    )
   ) {
     reasons.push(
-      "[core-workflow.md] Blocked `git push --force` / `-f`: force-pushing requires explicit user approval.",
+      "[core-workflow.md] Blocked `git push --force` / `-f` / `+refspec`: force-pushing requires explicit user approval.",
     );
   }
 
   if (subcommand === "checkout" && rest.includes("--")) {
     reasons.push(
       "[core-workflow.md] Blocked `git checkout --`: discarding working-tree changes requires explicit user approval.",
+    );
+  }
+
+  if (
+    subcommand === "restore" &&
+    !rest.some((t) => t === "--staged" || t === "-S") &&
+    rest.some((t) => !t.startsWith("-") || t === "--worktree" || t === "-W")
+  ) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git restore`: discarding working-tree changes requires explicit user approval.",
     );
   }
 
@@ -256,7 +323,7 @@ function checkEnvReadSegment(segment) {
     }
   }
 
-  // 2. Dumping the full process environment (could leak secrets into transcript)
+  // 2. Dumping the full process environment or printing secret-named environment variables
   if (
     /^(?:printenv|env)\s*$/i.test(segment) ||
     /^(?:Get-ChildItem|gci|ls|dir)\s+env:\s*$/i.test(segment)
@@ -265,6 +332,18 @@ function checkEnvReadSegment(segment) {
       "[security.md] Blocked dumping full environment variables. Check specific non-secret keys or `.env.example` instead.",
     );
     return reasons;
+  }
+
+  const printEnvVarMatch = segment.match(/^printenv\s+(.+)$/i);
+  if (printEnvVarMatch) {
+    const vars = printEnvVarMatch[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    const secretVar = vars.find((v) => !v.startsWith("-") && SECRET_ENV_VAR_RE.test(v));
+    if (secretVar) {
+      reasons.push(
+        `[security.md] Blocked printing sensitive environment variable \`${secretVar.replace(/^["']|["']$/g, "")}\`.`,
+      );
+      return reasons;
+    }
   }
 
   // 3. File-reading, searching, or copying commands targeting a real `.env` file
@@ -325,7 +404,7 @@ function checkDangerousShellSegment(segment) {
       }
     }
     if (hasRecursive && hasForce) {
-      const dangerous = targets.find((t) => CRITICAL_DELETE_TARGETS.has(t.replace(/\\/g, "/")));
+      const dangerous = targets.find((t) => CRITICAL_DELETE_TARGETS.has(normalizeDeleteTarget(t)));
       if (dangerous) {
         reasons.push(
           `[core-workflow.md] Blocked destructive \`rm -rf ${dangerous}\`: deleting root or core repository directories requires explicit user approval.`,
@@ -334,20 +413,20 @@ function checkDangerousShellSegment(segment) {
     }
   }
 
-  // 3. Block catastrophic PowerShell `Remove-Item -Recurse -Force` on critical targets
+  // 3. Block catastrophic PowerShell `Remove-Item -Recurse -Force` (including unambiguous abbreviations) on critical targets
   const psRmMatch = segment.match(/^(?:Remove-Item|ri|del|rd|rmdir)\b\s+(.*)$/i);
   if (psRmMatch) {
     const rest = psRmMatch[1];
-    const hasRecurse = /(?:^|\s)-Recurse\b/i.test(rest);
-    const hasForce = /(?:^|\s)-Force\b/i.test(rest);
+    const hasRecurse = /(?:^|\s)-rec(?:u(?:r(?:s(?:e)?)?)?)?\b/i.test(rest);
+    const hasForce = /(?:^|\s)-fo(?:r(?:c(?:e)?)?)?\b/i.test(rest);
     if (hasRecurse && hasForce) {
       const tokens = rest.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
       for (const tok of tokens) {
         if (tok.startsWith("-")) continue;
-        const cleaned = tok.replace(/^["']|["']$/g, "").replace(/\\/g, "/");
-        if (CRITICAL_DELETE_TARGETS.has(cleaned)) {
+        const normalized = normalizeDeleteTarget(tok);
+        if (CRITICAL_DELETE_TARGETS.has(normalized)) {
           reasons.push(
-            `[core-workflow.md] Blocked destructive recursive delete on \`${cleaned}\`: deleting root or core repository directories requires explicit user approval.`,
+            `[core-workflow.md] Blocked destructive recursive delete on \`${normalized}\`: deleting root or core repository directories requires explicit user approval.`,
           );
           break;
         }
@@ -363,11 +442,12 @@ function checkDangerousShellSegment(segment) {
  * @param {Record<string, any>} payload
  * @returns {{ blocked: boolean, reasons: string[] }}
  */
-export function evaluatePreTool(payload) {
+export function evaluatePreTool(payload, options = {}) {
   if (!payload || typeof payload !== "object") {
     return { blocked: false, reasons: [] };
   }
 
+  const env = options.env ?? process.env;
   const toolName = payload.tool_name ?? payload.toolName ?? "";
   const toolInput = payload.tool_input ?? payload.toolInput ?? {};
   const reasons = [];
@@ -384,6 +464,15 @@ export function evaluatePreTool(payload) {
         `[core-workflow.md] Blocked direct ${toolName} on lockfile \`${filePath}\`. Update dependencies through your package manager (\`npm\`, \`pnpm\`, \`yarn\`, or \`bun\`) instead of hand-editing lockfiles.`,
       );
     }
+    if (
+      WRITE_TOOLS.has(toolName) &&
+      env.GUARDRAIL_PROTECT_SELF === "1" &&
+      isSelfGuardrailPath(filePath)
+    ) {
+      reasons.push(
+        `[core-workflow.md] Blocked ${toolName} on guardrail file \`${filePath}\` while \`GUARDRAIL_PROTECT_SELF=1\` is active. Ask the user before modifying hooks or hook settings.`,
+      );
+    }
   }
 
   if (toolName === "Grep") {
@@ -393,7 +482,7 @@ export function evaluatePreTool(payload) {
       reasons.push(
         `[security.md] Blocked Grep on real environment file \`${grepPath}\`. Inspect \`.env.example\` instead so secrets are not exposed.`,
       );
-    } else if (typeof grepGlob === "string" && isBlockedEnvPath(grepGlob.replace(/^\*\*\//, ""))) {
+    } else if (typeof grepGlob === "string" && isBlockedEnvGlob(grepGlob)) {
       reasons.push(
         `[security.md] Blocked Grep targeting real environment files via glob \`${grepGlob}\`. Inspect \`.env.example\` instead.`,
       );
@@ -444,8 +533,8 @@ async function main() {
   try {
     payload = JSON.parse(raw);
   } catch {
-    // Fail open on malformed hook input rather than surfacing a crash.
-    process.exit(0);
+    process.stderr.write("PreToolUse guardrail blocked operation: malformed JSON hook payload.\n");
+    process.exit(2);
   }
 
   const result = evaluatePreTool(payload);

@@ -30,7 +30,11 @@ const EFFECT_RESOURCE_CONSTRUCTORS = new Set([
   "MutationObserver",
   "WebSocket",
   "EventSource",
+  "Worker",
+  "BroadcastChannel",
 ]);
+
+const EFFECT_CLEANUP_TIMERS = new Set(["setInterval", "setTimeout", "requestAnimationFrame"]);
 
 const DOWNLOAD_EXT_RE = /\.(?:pdf|csv|zip|gz|tar|png|jpe?g|webp|svg|ico|mp4|mp3|xlsx?|docx?)$/i;
 
@@ -249,14 +253,14 @@ function findUncleanedEffectResource(callbackTokens) {
         resourceHit = { name: "addEventListener", lineIdx: t.lineIdx };
       } else if (
         t.type === "ident" &&
-        t.value === "setInterval" &&
+        EFFECT_CLEANUP_TIMERS.has(t.value) &&
         next?.type === "punct" &&
         next.value === "(" &&
         (prev?.value !== "." ||
           callbackTokens[i - 2]?.value === "window" ||
           callbackTokens[i - 2]?.value === "globalThis")
       ) {
-        resourceHit = { name: "setInterval", lineIdx: t.lineIdx };
+        resourceHit = { name: t.value, lineIdx: t.lineIdx };
       } else if (
         t.type === "ident" &&
         t.value === "new" &&

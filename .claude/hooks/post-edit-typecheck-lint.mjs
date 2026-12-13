@@ -190,8 +190,121 @@ export function resolveEslintInvocation(filePath, projectRoot) {
   };
 }
 
+const NODE_CONFIG_BASENAME_RE =
+  /^(?:vite|vitest|playwright|eslint|tailwind|postcss)\.config\.(?:ts|mts|cts|js|mjs|cjs)$/i;
+
+/**
+ * Lightly parses JSONC (`tsconfig.json` with comments and trailing commas).
+ * @param {string} raw
+ * @returns {any}
+ */
+function parseJsoncLoose(raw) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    const next = raw[i + 1];
+    if (quote) {
+      out += ch;
+      if (ch === "\\" && i + 1 < raw.length) {
+        out += next;
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && next === "/") {
+      i += 2;
+      while (i < raw.length && raw[i] !== "\n") i += 1;
+      if (i < raw.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      i += 2;
+      while (i < raw.length && !(raw[i] === "*" && raw[i + 1] === "/")) {
+        if (raw[i] === "\n") out += "\n";
+        i += 1;
+      }
+      i += 1;
+      continue;
+    }
+    out += ch;
+  }
+  const withoutTrailingCommas = out.replace(/,\s*([}\]])/g, "$1");
+  return JSON.parse(withoutTrailingCommas);
+}
+
+/**
+ * Resolves referenced tsconfig file paths if `tsconfigPath` is a Vite-style solution config
+ * (`"files": []` + non-empty `"references"`). Returns `null` for standard tsconfigs.
+ * @param {string} tsconfigPath
+ * @returns {string[] | null}
+ */
+function resolveSolutionTsconfigReferences(tsconfigPath) {
+  let parsed;
+  try {
+    parsed = parseJsoncLoose(fs.readFileSync(tsconfigPath, "utf8"));
+  } catch {
+    return null;
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !Array.isArray(parsed.references) ||
+    parsed.references.length === 0 ||
+    !Array.isArray(parsed.files) ||
+    parsed.files.length !== 0
+  ) {
+    return null;
+  }
+
+  const baseDir = path.dirname(tsconfigPath);
+  const resolved = [];
+  for (const ref of parsed.references) {
+    if (!ref || typeof ref.path !== "string" || !ref.path.trim()) continue;
+    let candidate = path.resolve(baseDir, ref.path);
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+      candidate = path.join(candidate, "tsconfig.json");
+    } else if (!candidate.endsWith(".json") && fs.existsSync(`${candidate}.json`)) {
+      candidate = `${candidate}.json`;
+    }
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+      resolved.push(candidate);
+    }
+  }
+  return resolved.length > 0 ? resolved : null;
+}
+
+/**
+ * Picks the best tsconfig for a single edited file when `tsconfig.json` is solution-style.
+ * @param {string} filePath
+ * @param {string} tsconfigPath
+ * @returns {string}
+ */
+function pickTsconfigForFile(filePath, tsconfigPath) {
+  const refs = resolveSolutionTsconfigReferences(tsconfigPath);
+  if (!refs) {
+    return tsconfigPath;
+  }
+  const baseName = path.basename(filePath);
+  if (NODE_CONFIG_BASENAME_RE.test(baseName)) {
+    const nodeRef = refs.find((r) => /tsconfig\.node\.json$/i.test(r));
+    if (nodeRef) return nodeRef;
+  }
+  const appRef = refs.find((r) => /tsconfig\.app\.json$/i.test(r));
+  return appRef ?? refs[0];
+}
+
 /**
  * Resolves a local TypeScript (`tsc --noEmit`) invocation for `filePath`, or `null` if unavailable.
+ * Automatically resolves Vite-style solution `tsconfig.json` (`"files": []` + `"references"`)
+ * to the appropriate referenced config (e.g., `tsconfig.app.json` or `tsconfig.node.json`).
  * @param {string} filePath
  * @param {string} projectRoot
  */
@@ -219,6 +332,9 @@ export function resolveTscInvocation(filePath, projectRoot) {
     return null;
   }
 
+  const rootTsconfig = path.join(tsconfigDir, "tsconfig.json");
+  const targetTsconfig = pickTsconfigForFile(filePath, rootTsconfig);
+
   return {
     command: bin.command,
     args: [
@@ -227,11 +343,38 @@ export function resolveTscInvocation(filePath, projectRoot) {
       "--pretty",
       "false",
       "-p",
-      path.join(tsconfigDir, "tsconfig.json"),
+      targetTsconfig,
     ],
     cwd: tsconfigDir,
+    tsconfigPath: targetTsconfig,
     shell: bin.shell,
   };
+}
+
+/**
+ * Resolves all `tsc --noEmit` invocations needed to verify the full project owning `filePath`.
+ * For Vite solution-style `tsconfig.json` files, returns one invocation per referenced tsconfig.
+ * @param {string} filePath
+ * @param {string} projectRoot
+ */
+export function resolveProjectTscInvocations(filePath, projectRoot) {
+  const single = resolveTscInvocation(filePath, projectRoot);
+  if (!single) {
+    return [];
+  }
+  const rootTsconfig = path.join(single.cwd, "tsconfig.json");
+  const refs = resolveSolutionTsconfigReferences(rootTsconfig);
+  if (!refs) {
+    return [single];
+  }
+  const prefixArgs = single.args.slice(0, single.args.indexOf("--noEmit"));
+  return refs.map((refPath) => ({
+    command: single.command,
+    args: [...prefixArgs, "--noEmit", "--pretty", "false", "-p", refPath],
+    cwd: single.cwd,
+    tsconfigPath: refPath,
+    shell: single.shell,
+  }));
 }
 
 /**

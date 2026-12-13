@@ -11,14 +11,20 @@ export function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+const NON_SUPPRESSIBLE_RULES = new Set(["no-hardcoded-secrets"]);
+
 /**
  * Checks whether a line or its preceding line carries a valid reason-bearing ignore directive.
+ * Security-critical secret rules cannot be suppressed inline.
  * @param {string[]} lines
  * @param {number} index
  * @param {string} ruleId
  * @returns {boolean}
  */
 export function hasValidIgnore(lines, index, ruleId) {
+  if (NON_SUPPRESSIBLE_RULES.has(ruleId)) {
+    return false;
+  }
   const directiveRe = new RegExp(`guardrail-ignore\\s+${escapeRegex(ruleId)}\\s*:(.*)$`);
   for (const candidateIdx of [index, index - 1]) {
     if (candidateIdx < 0 || candidateIdx >= lines.length) continue;
@@ -68,131 +74,214 @@ export function stripInlineLineComment(line) {
  * @returns {string[]}
  */
 export function maskBlockComments(lines, isHtml) {
-  const openToken = isHtml ? "<!--" : "/*";
-  const closeToken = isHtml ? "-->" : "*/";
-  let inBlock = false;
-
-  return lines.map((line) => {
-    let result = "";
-    let i = 0;
-    while (i < line.length) {
-      if (inBlock) {
-        const closeIdx = line.indexOf(closeToken, i);
-        if (closeIdx === -1) {
+  if (isHtml) {
+    let inBlock = false;
+    return lines.map((line) => {
+      let result = "";
+      let i = 0;
+      while (i < line.length) {
+        if (inBlock) {
+          const closeIdx = line.indexOf("-->", i);
+          if (closeIdx === -1) break;
+          i = closeIdx + 3;
+          inBlock = false;
+          continue;
+        }
+        const openIdx = line.indexOf("<!--", i);
+        if (openIdx === -1) {
+          result += line.slice(i);
           break;
         }
-        i = closeIdx + closeToken.length;
+        result += line.slice(i, openIdx);
+        i = openIdx + 4;
+        inBlock = true;
+      }
+      return result;
+    });
+  }
+
+  let inBlock = false;
+  let inTemplate = false;
+  return lines.map((line) => {
+    let result = "";
+    let quote = null;
+    let i = 0;
+    while (i < line.length) {
+      const ch = line[i];
+      const next = line[i + 1];
+
+      if (inBlock) {
+        const closeIdx = line.indexOf("*/", i);
+        if (closeIdx === -1) break;
+        i = closeIdx + 2;
         inBlock = false;
         continue;
       }
-      const openIdx = line.indexOf(openToken, i);
-      if (openIdx === -1) {
+
+      if (inTemplate) {
+        result += ch;
+        if (ch === "\\" && i + 1 < line.length) {
+          result += next;
+          i += 2;
+          continue;
+        }
+        if (ch === "`") {
+          inTemplate = false;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (quote) {
+        result += ch;
+        if (ch === "\\" && i + 1 < line.length) {
+          result += next;
+          i += 2;
+          continue;
+        }
+        if (ch === quote) {
+          quote = null;
+        }
+        i += 1;
+        continue;
+      }
+
+      if (ch === "/" && next === "/") {
         result += line.slice(i);
         break;
       }
-      result += line.slice(i, openIdx);
-      i = openIdx + openToken.length;
-      inBlock = true;
+
+      if (ch === "/" && next === "*") {
+        inBlock = true;
+        i += 2;
+        continue;
+      }
+
+      if (ch === '"' || ch === "'") {
+        quote = ch;
+        result += ch;
+        i += 1;
+        continue;
+      }
+
+      if (ch === "`") {
+        inTemplate = true;
+        result += ch;
+        i += 1;
+        continue;
+      }
+
+      result += ch;
+      i += 1;
     }
     return result;
   });
 }
 
-function skipTemplateLiteral(src, idx, state) {
-  let i = idx;
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === "\\" && i + 1 < src.length) {
-      if (src[i + 1] === "\n") state.lineIdx += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === "\n") {
-      state.lineIdx += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === "`") {
-      return i + 1;
-    }
-    if (ch === "$" && src[i + 1] === "{") {
-      i = skipTemplateExpression(src, i + 2, state);
-      continue;
-    }
-    i += 1;
-  }
-  return i;
+const REGEX_PREFIX_KEYWORDS = new Set([
+  "return",
+  "throw",
+  "case",
+  "in",
+  "of",
+  "typeof",
+  "void",
+  "delete",
+  "await",
+  "yield",
+  "new",
+  "else",
+  "do",
+]);
+
+const REGEX_PREFIX_PUNCT = new Set(["(", "[", "{", ",", ";"]);
+const REGEX_PREFIX_OTHER = new Set(["=", ":", "!", "?", "&", "|", "^", "~", "+", "-", "%"]);
+
+function canStartRegexLiteral(prevToken) {
+  if (!prevToken) return true;
+  if (prevToken.type === "ident") return REGEX_PREFIX_KEYWORDS.has(prevToken.value);
+  if (prevToken.type === "punct") return REGEX_PREFIX_PUNCT.has(prevToken.value);
+  if (prevToken.type === "other") return REGEX_PREFIX_OTHER.has(prevToken.value);
+  return false;
 }
 
-function skipTemplateExpression(src, idx, state) {
-  let i = idx;
-  let depth = 1;
-  while (i < src.length && depth > 0) {
+function scanRegexLiteral(src, slashIdx) {
+  let i = slashIdx + 1;
+  let inCharClass = false;
+  while (i < src.length) {
     const ch = src[i];
-    const next = src[i + 1];
-    if (ch === "\n") {
-      state.lineIdx += 1;
+    if (ch === "\n" || ch === "\r") return -1;
+    if (ch === "\\" && i + 1 < src.length) {
+      i += 2;
+      continue;
+    }
+    if (ch === "[") {
+      inCharClass = true;
       i += 1;
       continue;
     }
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < src.length && src[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") state.lineIdx += 1;
-        i += 1;
-      }
-      i = Math.min(src.length, i + 2);
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
+    if (ch === "]") {
+      inCharClass = false;
       i += 1;
-      while (i < src.length && src[i] !== quote && src[i] !== "\n") {
-        if (src[i] === "\\" && i + 1 < src.length) {
-          if (src[i + 1] === "\n") state.lineIdx += 1;
-          i += 2;
-          continue;
-        }
+      continue;
+    }
+    if (ch === "/" && !inCharClass) {
+      i += 1;
+      while (i < src.length && /[a-z]/i.test(src[i])) {
         i += 1;
       }
-      if (i < src.length && src[i] === quote) i += 1;
-      continue;
-    }
-    if (ch === "`") {
-      i = skipTemplateLiteral(src, i + 1, state);
-      continue;
-    }
-    if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
+      return i;
     }
     i += 1;
   }
-  return i;
+  return -1;
 }
 
 /**
- * Tokenizes JS/TS source with comment, string, and template awareness while tracking 0-based lines.
+ * Tokenizes JS/TS source with comment, string, regex, and template-interpolation awareness
+ * while tracking 0-based line indices.
  * @param {string} src
  * @returns {Array<{ type: "ident" | "string" | "punct" | "other", value: string, lineIdx: number }>}
  */
 export function tokenizeJsTs(src) {
   const tokens = [];
-  const state = { lineIdx: 0 };
+  let lineIdx = 0;
   let i = 0;
+  /** Stack of brace-depth counters for active `${...}` template interpolations. */
+  const templateBraceStack = [];
+
+  const scanTemplateChunk = () => {
+    while (i < src.length) {
+      const ch = src[i];
+      if (ch === "\\" && i + 1 < src.length) {
+        if (src[i + 1] === "\n") lineIdx += 1;
+        i += 2;
+        continue;
+      }
+      if (ch === "\n") {
+        lineIdx += 1;
+        i += 1;
+        continue;
+      }
+      if (ch === "`") {
+        i += 1;
+        return;
+      }
+      if (ch === "$" && src[i + 1] === "{") {
+        i += 2;
+        templateBraceStack.push(1);
+        return;
+      }
+      i += 1;
+    }
+  };
 
   while (i < src.length) {
     const ch = src[i];
     const next = src[i + 1];
 
     if (ch === "\n") {
-      state.lineIdx += 1;
+      lineIdx += 1;
       i += 1;
       continue;
     }
@@ -208,27 +297,42 @@ export function tokenizeJsTs(src) {
     if (ch === "/" && next === "*") {
       i += 2;
       while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") state.lineIdx += 1;
+        if (src[i] === "\n") lineIdx += 1;
         i += 1;
       }
       i = Math.min(src.length, i + 2);
       continue;
     }
+    if (
+      ch === "/" &&
+      next !== "/" &&
+      next !== "*" &&
+      next !== ">" &&
+      canStartRegexLiteral(tokens[tokens.length - 1])
+    ) {
+      const regexEnd = scanRegexLiteral(src, i);
+      if (regexEnd !== -1) {
+        tokens.push({ type: "other", value: "regex", lineIdx });
+        i = regexEnd;
+        continue;
+      }
+    }
     if (ch === "`") {
-      const startLine = state.lineIdx;
-      i = skipTemplateLiteral(src, i + 1, state);
+      const startLine = lineIdx;
+      i += 1;
       tokens.push({ type: "other", value: "`", lineIdx: startLine });
+      scanTemplateChunk();
       continue;
     }
     if (ch === '"' || ch === "'") {
       const quote = ch;
-      const startLine = state.lineIdx;
+      const startLine = lineIdx;
       let val = "";
       i += 1;
       while (i < src.length && src[i] !== quote && src[i] !== "\n") {
         if (src[i] === "\\" && i + 1 < src.length) {
           if (src[i + 1] === "\n") {
-            state.lineIdx += 1;
+            lineIdx += 1;
             i += 2;
             continue;
           }
@@ -257,7 +361,25 @@ export function tokenizeJsTs(src) {
       while (i < src.length && /[A-Za-z0-9_$]/.test(src[i])) {
         i += 1;
       }
-      tokens.push({ type: "ident", value: src.slice(start, i), lineIdx: state.lineIdx });
+      tokens.push({ type: "ident", value: src.slice(start, i), lineIdx });
+      continue;
+    }
+    if (ch === "{" && templateBraceStack.length > 0) {
+      templateBraceStack[templateBraceStack.length - 1] += 1;
+      tokens.push({ type: "punct", value: ch, lineIdx });
+      i += 1;
+      continue;
+    }
+    if (ch === "}" && templateBraceStack.length > 0) {
+      templateBraceStack[templateBraceStack.length - 1] -= 1;
+      if (templateBraceStack[templateBraceStack.length - 1] === 0) {
+        templateBraceStack.pop();
+        i += 1;
+        scanTemplateChunk();
+        continue;
+      }
+      tokens.push({ type: "punct", value: ch, lineIdx });
+      i += 1;
       continue;
     }
     if (
@@ -272,11 +394,11 @@ export function tokenizeJsTs(src) {
       ch === "*" ||
       ch === "."
     ) {
-      tokens.push({ type: "punct", value: ch, lineIdx: state.lineIdx });
+      tokens.push({ type: "punct", value: ch, lineIdx });
       i += 1;
       continue;
     }
-    tokens.push({ type: "other", value: ch, lineIdx: state.lineIdx });
+    tokens.push({ type: "other", value: ch, lineIdx });
     i += 1;
   }
 

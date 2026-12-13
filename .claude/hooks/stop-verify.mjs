@@ -20,7 +20,11 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { evaluatePostEdit } from "./post-edit-guard.mjs";
-import { resolveTscInvocation } from "./post-edit-typecheck-lint.mjs";
+import {
+  isAnalyzableFile,
+  resolveEslintInvocation,
+  resolveProjectTscInvocations,
+} from "./post-edit-typecheck-lint.mjs";
 
 const MAX_FILES_TO_CHECK = 60;
 const MAX_FILE_BYTES = 512 * 1024;
@@ -96,7 +100,8 @@ export function evaluateStopVerification(projectRoot, options = {}) {
 
   const issues = [];
   let checkedFiles = 0;
-  const tscProjects = new Map();
+  const tscTargets = new Map();
+  const eslintBatches = new Map();
 
   for (const filePath of changedFiles.slice(0, MAX_FILES_TO_CHECK)) {
     const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(absRoot, filePath);
@@ -129,17 +134,37 @@ export function evaluateStopVerification(projectRoot, options = {}) {
     }
 
     if (env.GUARDRAIL_SKIP_TYPECHECK !== "1" && TS_EXT_RE.test(absPath)) {
-      const inv = resolveTscInvocation(absPath, absRoot);
-      if (inv && !tscProjects.has(inv.cwd)) {
-        tscProjects.set(inv.cwd, inv);
+      for (const inv of resolveProjectTscInvocations(absPath, absRoot)) {
+        const key = inv.tsconfigPath ?? inv.cwd;
+        if (!tscTargets.has(key)) {
+          tscTargets.set(key, inv);
+        }
+      }
+    }
+
+    if (env.GUARDRAIL_SKIP_LINT !== "1" && isAnalyzableFile(absPath)) {
+      const eslintInv = resolveEslintInvocation(absPath, absRoot);
+      if (eslintInv) {
+        let batch = eslintBatches.get(eslintInv.cwd);
+        if (!batch) {
+          batch = {
+            command: eslintInv.command,
+            baseArgs: eslintInv.args.slice(0, -1),
+            cwd: eslintInv.cwd,
+            shell: eslintInv.shell,
+            files: [],
+          };
+          eslintBatches.set(eslintInv.cwd, batch);
+        }
+        batch.files.push(absPath);
       }
     }
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  for (const [cwd, inv] of tscProjects.entries()) {
+  for (const inv of tscTargets.values()) {
     const run = spawnSync(inv.command, inv.args, {
-      cwd,
+      cwd: inv.cwd,
       encoding: "utf8",
       shell: inv.shell,
       timeout: timeoutMs,
@@ -148,9 +173,28 @@ export function evaluateStopVerification(projectRoot, options = {}) {
     if (run.error) continue;
     if (run.status !== 0) {
       const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
-      const relCwd = path.relative(absRoot, cwd).replace(/\\/g, "/") || ".";
+      const relTarget =
+        path.relative(absRoot, inv.tsconfigPath ?? inv.cwd).replace(/\\/g, "/") || ".";
       issues.push(
-        `[tsc] Project typecheck failed in \`${relCwd}\`:\n${capLines(combined || `tsc exited with code ${run.status}.`)}`,
+        `[tsc] Project typecheck failed for \`${relTarget}\`:\n${capLines(combined || `tsc exited with code ${run.status}.`)}`,
+      );
+    }
+  }
+
+  for (const batch of eslintBatches.values()) {
+    const run = spawnSync(batch.command, [...batch.baseArgs, ...batch.files], {
+      cwd: batch.cwd,
+      encoding: "utf8",
+      shell: batch.shell,
+      timeout: timeoutMs,
+      env,
+    });
+    if (run.error) continue;
+    if (run.status === 1) {
+      const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
+      const relCwd = path.relative(absRoot, batch.cwd).replace(/\\/g, "/") || ".";
+      issues.push(
+        `[eslint] Lint errors remain in modified files under \`${relCwd}\`:\n${capLines(combined || "ESLint reported lint errors.")}`,
       );
     }
   }

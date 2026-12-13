@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findExtendedReactIssues, findPackageJsonIssues } from "./checks/react-extended-checks.mjs";
+import { findModernReactIssues } from "./checks/react-modern-checks.mjs";
 import {
   containsJsxTokens,
   findCallOpenParenAfterOptionalGenerics,
@@ -82,22 +83,26 @@ const SKIPPED_PATH_SEGMENTS = [
   /(?:^|\/)\.claude\/hooks\//i,
 ];
 
-const JS_TS_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
-const TS_ONLY_RE = /\.(?:ts|tsx)$/i;
+const JS_TS_RE = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/i;
+const TS_ONLY_RE = /\.(?:ts|tsx|mts|cts)$/i;
 const JSX_TSX_RE = /\.(?:tsx|jsx)$/i;
 const HTML_RE = /\.html$/i;
-const CSS_RE = /\.css$/i;
+const CSS_RE = /\.(?:css|scss|sass|less)$/i;
 const ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
 const PACKAGE_JSON_RE = /(?:^|\/)package\.json$/i;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
 
 const SECRET_PATTERNS = [
-  /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/,
+  /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/,
+  /\b(?:rk|whsec)_(?:live_|test_)?[A-Za-z0-9_-]{20,}\b/,
   /\bghp_[A-Za-z0-9]{30,}\b/,
   /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/,
+  /\bnpm_[A-Za-z0-9]{20,}\b/,
   /\bAKIA[0-9A-Z]{16}\b/,
   /\bAIza[0-9A-Za-z_-]{35}\b/,
   /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/,
+  /\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|redis):\/\/[^/\s:@]+:[^/\s@]{4,}@[^\s"'`]+/i,
 ];
 
 const DYNAMIC_TAILWIND_RE =
@@ -2681,13 +2686,13 @@ export function evaluatePostEdit(filePath, content) {
     }
 
     // 2. no-ts-ignore (checks raw line because directives live in comments)
-    if (isJsTs && /@ts-ignore\b/.test(rawLine)) {
+    if (isJsTs && /@ts-(?:ignore|nocheck)\b/.test(rawLine)) {
       record(
         "block",
         "no-ts-ignore",
         "typescript-javascript.md",
         i,
-        "`@ts-ignore` suppresses type errors silently.",
+        "`@ts-ignore` / `@ts-nocheck` suppresses type errors silently.",
         "Fix the underlying type error, or use `@ts-expect-error` with an explanation of the invariant.",
       );
     }
@@ -3261,6 +3266,17 @@ export function evaluatePostEdit(filePath, content) {
       if (hit.ruleId === "no-array-index-key" && rhfBlockedIndexKeyLines.has(hit.lineIndex)) {
         continue;
       }
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+
+    // 20d2. Modern React 19, security/auth, a11y, layout, erasableSyntaxOnly & testing checks
+    for (const hit of findModernReactIssues(filePath, content, codeLines, {
+      isTsOnly,
+      isJsxTsx,
+      isTestFile,
+      isSrcClient,
+      usesTanStackQuery,
+    })) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }
