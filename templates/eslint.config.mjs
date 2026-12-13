@@ -5,10 +5,10 @@
  * - TypeScript strictness, `import type`, no floating promises, no `any`, no `!` assertions, no deprecated imports
  * - Feature-based architecture unidirectional layer boundaries (`shared -> features -> app`)
  * - React Rules of Hooks & `exhaustive-deps`
- * - Optional TanStack Query (`@tanstack/eslint-plugin-query`) key/client rules
+ * - Optional React 19 AST rules (`@eslint-react/eslint-plugin`) & TanStack Query (`@tanstack/eslint-plugin-query`)
  * - JSX Accessibility (`jsx-a11y`) baseline
- * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`)
- * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`)
+ * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`) & client env/logging hygiene (`no-console`, `process.env` in `src/`)
+ * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`)
  *
  * Install in your target project:
  *   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y
@@ -35,6 +35,11 @@ const restrictedImports = {
       name: "lodash",
       message:
         "Performance: root `lodash` hinders tree-shaking; use native JS/TS, `lodash-es`, or subpath imports (`lodash/<fn>`).",
+    },
+    {
+      name: "react-router-dom",
+      message:
+        'React Router v7: import router APIs from `"react-router"` instead of legacy `"react-router-dom"`.',
     },
   ],
   patterns: [
@@ -169,6 +174,9 @@ export default tseslint.config(
       "no-implied-eval": "error",
       "no-new-func": "error",
       "no-script-url": "error",
+
+      // Production logging hygiene (.claude/rules/error-handling.md)
+      "no-console": ["warn", { allow: ["warn", "error"] }],
     },
   },
 
@@ -298,6 +306,30 @@ export default tseslint.config(
     },
   },
 
+  // Client `src/` Vite env hygiene (.claude/rules/react-vite.md)
+  {
+    files: ["**/src/**/*.{ts,tsx,js,jsx}"],
+    ignores: ["**/*.{test,spec}.{ts,tsx,js,jsx}"],
+    rules: {
+      "no-restricted-properties": [
+        "warn",
+        {
+          object: "process",
+          property: "env",
+          message:
+            "Vite client code cannot rely on `process.env`; use `import.meta.env.VITE_*` (or `import.meta.env.DEV`/`MODE`).",
+        },
+      ],
+    },
+  },
+
+  // Optional: React 19 AST rules (.claude/rules/react-vite.md)
+  // Catches nested component definitions, array-index keys, leaked numeric `&&` renders,
+  // unstable Context values, missing `<button type>`, and deprecated React 19 APIs (`forwardRef`, `ReactDOM.render`).
+  // Install with: npm i -D @eslint-react/eslint-plugin
+  // Then import `eslintReact from "@eslint-react/eslint-plugin"` and uncomment:
+  // eslintReact.configs["recommended-typescript"],
+
   // Optional: TanStack Query ESLint rules (.claude/rules/tanstack-query.md)
   // Install with: npm i -D @tanstack/eslint-plugin-query
   // Then import `pluginQuery from "@tanstack/eslint-plugin-query"` and uncomment:
@@ -318,6 +350,7 @@ export default tseslint.config(
     rules: {
       "@typescript-eslint/no-non-null-assertion": "warn",
       "react-refresh/only-export-components": "off",
+      "no-console": "off",
     },
   },
 );
