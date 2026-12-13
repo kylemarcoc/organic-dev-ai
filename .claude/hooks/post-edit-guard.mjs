@@ -161,6 +161,87 @@ function hasNoopenerInTagWindow(maskedLines, index) {
   return /\bnoopener\b/i.test(tagSlice);
 }
 
+const FEATURE_LAYER_PATH_RE = /^(.*(?:^|\/)src)\/(shared|features)\/(.+)$/;
+
+/**
+ * Detects whether a normalized file path lives inside a feature-first `src/shared/` or
+ * `src/features/<name>/` layer. Returns `null` for `src/app/` or non-feature-based layouts.
+ * @param {string} normalizedPath
+ * @returns {{ layer: "shared" | "features", featureName: string | null, relFromSrc: string } | null}
+ */
+function detectFeatureLayer(normalizedPath) {
+  const match = normalizedPath.match(FEATURE_LAYER_PATH_RE);
+  if (!match) return null;
+  const layer = /** @type {"shared" | "features"} */ (match[2]);
+  const rest = match[3];
+  const relFromSrc = `${layer}/${rest}`;
+  if (layer === "shared") {
+    return { layer, featureName: null, relFromSrc };
+  }
+  const parts = rest.split("/");
+  const featureName = parts.length >= 2 && parts[0] ? parts[0] : null;
+  return { layer, featureName, relFromSrc };
+}
+
+/**
+ * Extracts static and dynamic module import specifiers from a comment-stripped JS/TS line.
+ * @param {string} codeLine
+ * @returns {string[]}
+ */
+function extractImportSpecifiers(codeLine) {
+  const specifiers = new Set();
+  const patterns = [
+    /(?:^\s*|[;{}]\s*|\b(?:import|export)\b[^"']*?)\bfrom\s*["']([^"']+)["']/g,
+    /(?:^\s*|;\s*)import\s+["']([^"']+)["']/g,
+    /\bimport\s*\(\s*["']([^"']+)["']\s*\)/g,
+  ];
+  for (const re of patterns) {
+    for (const match of codeLine.matchAll(re)) {
+      if (match[1]) {
+        specifiers.add(match[1]);
+      }
+    }
+  }
+  return [...specifiers];
+}
+
+/**
+ * Resolves a relative (`./`, `../`) or `@/` import specifier to a feature-first target layer.
+ * @param {string} specifier
+ * @param {{ layer: "shared" | "features", featureName: string | null, relFromSrc: string }} fileLayer
+ * @returns {{ layer: "app" | "features" | "shared", featureName: string | null } | null}
+ */
+function resolveImportTarget(specifier, fileLayer) {
+  const cleanSpec = specifier.replace(/[?#].*$/, "");
+  let targetRel = null;
+
+  if (cleanSpec.startsWith("@/")) {
+    targetRel = path.posix.normalize(cleanSpec.slice(2));
+  } else if (cleanSpec.startsWith("./") || cleanSpec.startsWith("../")) {
+    const fileDir = path.posix.dirname(fileLayer.relFromSrc);
+    targetRel = path.posix.join(fileDir, cleanSpec);
+  } else {
+    return null;
+  }
+
+  if (!targetRel || targetRel === ".." || targetRel.startsWith("../")) {
+    return null;
+  }
+
+  if (targetRel === "app" || targetRel.startsWith("app/")) {
+    return { layer: "app", featureName: null };
+  }
+  if (targetRel === "shared" || targetRel.startsWith("shared/")) {
+    return { layer: "shared", featureName: null };
+  }
+  if (targetRel === "features" || targetRel.startsWith("features/")) {
+    const rest = targetRel.slice("features/".length);
+    const featureName = rest ? rest.split("/")[0] || null : null;
+    return { layer: "features", featureName };
+  }
+  return null;
+}
+
 /**
  * Evaluates a file's contents against tiered deterministic guardrails.
  * @param {string} filePath
@@ -190,6 +271,7 @@ export function evaluatePostEdit(filePath, content) {
   const isEnvTemplate = ENV_TEMPLATE_RE.test(normalized);
   const isTestFile = isJsTs && TEST_FILE_RE.test(normalized);
   const usesTanStackQuery = isJsTs && /@tanstack\/(?:react-)?query\b/.test(content);
+  const featureLayer = isJsTs && !isTestFile ? detectFeatureLayer(normalized) : null;
 
   if (!isJsTs && !isHtml && !isCss && !isEnvTemplate) {
     return { skipped: true, skipReason: "unsupported-extension", blocking: [], warnings: [] };
@@ -476,6 +558,44 @@ export function evaluatePostEdit(filePath, content) {
         "Calling `invalidateQueries()` with no filter invalidates and refetches the entire query cache.",
         "Pass a targeted `{ queryKey: [...] }` filter, or document intentional full-cache invalidation with `guardrail-ignore`.",
       );
+    }
+
+    // 13 & 14. Feature-based architecture layer & cross-feature boundaries
+    if (featureLayer) {
+      for (const specifier of extractImportSpecifiers(codeLine)) {
+        const target = resolveImportTarget(specifier, featureLayer);
+        if (!target) continue;
+
+        if (
+          (featureLayer.layer === "shared" &&
+            (target.layer === "features" || target.layer === "app")) ||
+          (featureLayer.layer === "features" && target.layer === "app")
+        ) {
+          record(
+            "warn",
+            "no-upward-layer-import",
+            "architecture.md",
+            i,
+            `\`src/${featureLayer.layer}/\` must not import from \`src/${target.layer}/\` (\`${specifier}\`).`,
+            "Keep dependencies unidirectional (`shared -> features -> app`); move shared primitives to `src/shared/` or compose in `src/app/`.",
+          );
+        } else if (
+          featureLayer.layer === "features" &&
+          featureLayer.featureName &&
+          target.layer === "features" &&
+          target.featureName &&
+          target.featureName !== featureLayer.featureName
+        ) {
+          record(
+            "warn",
+            "no-cross-feature-import",
+            "architecture.md",
+            i,
+            `Feature \`${featureLayer.featureName}\` imports directly from sibling feature \`${target.featureName}\` (\`${specifier}\`).`,
+            "Keep features isolated: compose sibling features in `src/app/` or promote reusable primitives to `src/shared/`.",
+          );
+        }
+      }
     }
   }
 

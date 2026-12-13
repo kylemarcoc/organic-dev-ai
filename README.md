@@ -17,6 +17,7 @@ organic-dev-ai/
 │   │   └── post-edit-typecheck-lint.mjs     # PostToolUse auto-detecting local ESLint + tsc hook
 │   ├── rules/
 │   │   ├── core-workflow.md                 # Always loaded (no paths frontmatter)
+│   │   ├── architecture.md                  # Scoped to feature-first app/, features/, shared/ modules
 │   │   ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
 │   │   ├── react-vite.md                    # Scoped to React components, hooks, Vite config
 │   │   ├── tanstack-query.md                # Scoped to React components, hooks, query/API modules
@@ -27,7 +28,7 @@ organic-dev-ai/
 │       ├── scaffold-react-app/SKILL.md      # /scaffold-react-app greenfield React + Vite setup workflow
 │       └── add-feature/SKILL.md             # /add-feature vertical-slice feature implementation workflow
 ├── templates/
-│   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y)
+│   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y, layer boundaries)
 │   └── tsconfig.strict.json                 # Strict TypeScript compiler baseline for Vite + React
 └── scripts/
     ├── validate-rules.mjs                   # Deterministic validator for this rule kit
@@ -51,7 +52,7 @@ Markdown rules guide engineering judgment, while hooks enforce mechanical invari
 - **`PreToolUse` (`.claude/hooks/pre-tool-guard.mjs`)** — Hard-blocks (`exit 2`) destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`) and reading, editing, or staging real `.env` files (while allowing `.env.example`, `.env.sample`, and `.env.template`).
 - **`PostToolUse` (`.claude/hooks/post-edit-guard.mjs`)** — Runs tiered static checks after `Edit`, `Write`, or `MultiEdit`:
   - **Tier 1 (Hard Block, `exit 2`)**: Hardcoded secrets/private keys, unsafe DOM/code sinks (`dangerouslySetInnerHTML` without `DOMPurify.sanitize`, `innerHTML`, `outerHTML`, `document.write`, `eval`, `new Function`), `javascript:` URLs, `@ts-ignore`, `eslint-disable` comments targeting `react-hooks/*` or `@tanstack/query/*`, `async` `useEffect`/`useLayoutEffect` callbacks, TanStack Query v4 positional array args, and Playwright `waitForTimeout(...)`.
-  - **Tier 2 (Structured Warning, `exit 0` + `additionalContext`)**: Explicit `any`, empty `catch` blocks, `target="_blank"` missing `noopener`, dynamic Tailwind template class fragments, CSS `!important`, `setTimeout` test sleeps, and unscoped `invalidateQueries()`.
+  - **Tier 2 (Structured Warning, `exit 0` + `additionalContext`)**: Explicit `any`, empty `catch` blocks, `target="_blank"` missing `noopener`, dynamic Tailwind template class fragments, CSS `!important`, `setTimeout` test sleeps, unscoped `invalidateQueries()`, and feature-based architecture boundary violations (`src/shared` -> `features`/`app`, `src/features` -> `app`, sibling cross-feature imports).
 - **`PostToolUse` (`.claude/hooks/post-edit-typecheck-lint.mjs`)** — Auto-detects the target project's local `eslint` and `tsc` (`tsconfig.json`) binaries (walking upward for monorepo support):
   - Hard-blocks (`exit 2`) on ESLint errors and `tsc --noEmit` type errors, enforcing Rules of Hooks, `exhaustive-deps`, `jsx-a11y`, `no-floating-promises`, `import type`, and strict typing deterministically.
   - Emits non-blocking warnings (`exit 0` + `additionalContext`) for lint warnings or broken local tool configs, and skips silently when ESLint/TypeScript are not installed.

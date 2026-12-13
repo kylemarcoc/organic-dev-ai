@@ -3,6 +3,7 @@
  *
  * Deterministically enforces rules from `.claude/rules/` that regex hooks cannot verify:
  * - TypeScript strictness, `import type`, no floating promises, no `any`, no `!` assertions, no deprecated imports
+ * - Feature-based architecture unidirectional layer boundaries (`shared -> features -> app`)
  * - React Rules of Hooks & `exhaustive-deps`
  * - Optional TanStack Query (`@tanstack/eslint-plugin-query`) key/client rules
  * - JSX Accessibility (`jsx-a11y`) baseline
@@ -37,6 +38,26 @@ const restrictedImports = {
     },
   ],
 };
+
+const withRestrictedPatterns = (extraPatterns) => ({
+  paths: restrictedImports.paths,
+  patterns: [...restrictedImports.patterns, ...extraPatterns],
+});
+
+const sharedLayerRestrictedImports = withRestrictedPatterns([
+  {
+    group: ["@/features", "@/features/*", "@/app", "@/app/*", "**/features/*", "**/app/*"],
+    message:
+      "Unidirectional architecture: `src/shared/` must not import from `src/features/` or `src/app/`.",
+  },
+]);
+
+const featuresLayerRestrictedImports = withRestrictedPatterns([
+  {
+    group: ["@/app", "@/app/*", "**/app/*"],
+    message: "Unidirectional architecture: `src/features/` must not import from `src/app/`.",
+  },
+]);
 
 export default tseslint.config(
   {
@@ -88,7 +109,6 @@ export default tseslint.config(
       ],
       "no-empty": ["error", { allowEmptyCatch: false }],
       "prefer-const": "error",
-      "no-restricted-imports": ["error", restrictedImports],
 
       // Frontend Security (.claude/rules/security.md)
       "no-eval": "error",
@@ -134,10 +154,46 @@ export default tseslint.config(
     },
   },
 
+  // Feature-based architecture layer boundaries (.claude/rules/architecture.md)
+  // Enforces unidirectional flow: src/shared -> src/features -> src/app (dormant in non-feature repos).
+  {
+    files: ["**/src/shared/**/*.{ts,tsx}"],
+    ignores: ["**/*.{test,spec}.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", sharedLayerRestrictedImports],
+    },
+  },
+  {
+    files: ["**/src/shared/**/*.{js,jsx}"],
+    ignores: ["**/*.{test,spec}.{js,jsx}"],
+    rules: {
+      "no-restricted-imports": ["error", sharedLayerRestrictedImports],
+    },
+  },
+  {
+    files: ["**/src/features/**/*.{ts,tsx}"],
+    ignores: ["**/*.{test,spec}.{ts,tsx}"],
+    rules: {
+      "@typescript-eslint/no-restricted-imports": ["error", featuresLayerRestrictedImports],
+    },
+  },
+  {
+    files: ["**/src/features/**/*.{js,jsx}"],
+    ignores: ["**/*.{test,spec}.{js,jsx}"],
+    rules: {
+      "no-restricted-imports": ["error", featuresLayerRestrictedImports],
+    },
+  },
+
   // Optional: TanStack Query ESLint rules (.claude/rules/tanstack-query.md)
   // Install with: npm i -D @tanstack/eslint-plugin-query
   // Then import `pluginQuery from "@tanstack/eslint-plugin-query"` and uncomment:
   // ...pluginQuery.configs["flat/recommended"],
+
+  // Optional: Strict cross-feature isolation (`features/<A>` -> `features/<B>`) via eslint-plugin-boundaries
+  // Install with: npm i -D eslint-plugin-boundaries
+  // Configure elements for `app`, `features/*` (capture featureName), and `shared`, then forbid
+  // cross-feature imports between distinct feature captures.
 
   // Test files: keep safety rules active while allowing ergonomic test assertions
   {

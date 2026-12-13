@@ -14,6 +14,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | Rule File | Scope | Covers |
 | --- | --- | --- |
 | `.claude/rules/core-workflow.md` | Always loaded | Reading before editing, planning, minimal diffs, verification, git hygiene |
+| `.claude/rules/architecture.md` | `app/`, `features/`, `shared/` | Feature-first vertical slices, unidirectional `shared -> features -> app` flow, feature isolation |
 | `.claude/rules/typescript-javascript.md` | JS/TS & `tsconfig` | Strict typing, runtime validation, ESM/immutability, async & error handling |
 | `.claude/rules/react-vite.md` | React, hooks, Vite | Pure render, effect discipline, state flow, accessibility, Vite env & bundles |
 | `.claude/rules/tanstack-query.md` | React, hooks, query/API modules | Server state, `queryOptions` factories, v5 signatures, cancellation, invalidation |
@@ -33,7 +34,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | Hook Script | Event | Enforces |
 | --- | --- | --- |
 | `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Hard-blocks (`exit 2`) destructive git commands and real `.env` access |
-| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered static checks: hard-blocks XSS sinks, secrets, `@ts-ignore`, `react-hooks/*` & `@tanstack/query/*` disable comments, `async` `useEffect`, TanStack Query v4 positional args, `waitForTimeout`; warns on `any`, empty `catch`, dynamic Tailwind classes, unsafe `_blank`, CSS `!important`, unscoped `invalidateQueries()` |
+| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered static checks: hard-blocks XSS sinks, secrets, `@ts-ignore`, `react-hooks/*` & `@tanstack/query/*` disable comments, `async` `useEffect`, TanStack Query v4 positional args, `waitForTimeout`; warns on `any`, empty `catch`, dynamic Tailwind classes, unsafe `_blank`, CSS `!important`, unscoped `invalidateQueries()`, upward layer & cross-feature imports |
 | `.claude/hooks/post-edit-typecheck-lint.mjs` | `PostToolUse` | Auto-detects local ESLint & `tsc --noEmit` in target repos (skips silently if uninstalled); hard-blocks (`exit 2`) on lint/type errors |
 
 Starter static-analysis configs for target repos live in `templates/` (`eslint.config.mjs`, `tsconfig.strict.json`) while keeping this kit zero-dependency.

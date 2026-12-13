@@ -307,6 +307,78 @@ test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
   );
 });
 
+test("post-edit-guard warns on feature-based architecture boundary violations only in feature/shared layers", () => {
+  const sharedViolations = [
+    'import { useAuth } from "@/features/auth/hooks/useAuth";',
+    'import { router } from "../../app/router";',
+    'import { http } from "./http";',
+    'import { env } from "@/shared/config/env";',
+    'import { localAppHelper } from "../app/helper";',
+    '// import { ignored } from "@/features/billing/api";',
+    'export const note = "copied from \'@/features/billing/api\'";',
+  ].join("\n");
+  const sharedRes = evaluatePostEdit("src/shared/api/client.ts", sharedViolations);
+  assert.equal(sharedRes.blocking.length, 0);
+  assert.deepEqual(
+    sharedRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-upward-layer-import", line: 1 },
+      { ruleId: "no-upward-layer-import", line: 2 },
+    ],
+  );
+
+  const featureViolations = [
+    'import { usePlan } from "@/features/billing/api/billing.queries";',
+    'import { InvoiceCard } from "../../billing/components/InvoiceCard";',
+    "import {",
+    "  CheckoutModal,",
+    '} from "@/features/checkout/components/CheckoutModal";',
+    'const lazyView = () => import("@/features/reports/components/Report");',
+    'import { router } from "../../../app/router";',
+    'import { login } from "../api/auth.mutations";',
+    'import { authSchema } from "@/features/auth/api/auth.schemas";',
+    'import { http } from "@/shared/api/http";',
+  ].join("\n");
+  const featureRes = evaluatePostEdit(
+    "apps/web/src/features/auth/components/Login.tsx",
+    featureViolations,
+  );
+  assert.equal(featureRes.blocking.length, 0);
+  assert.deepEqual(
+    featureRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-cross-feature-import", line: 1 },
+      { ruleId: "no-cross-feature-import", line: 2 },
+      { ruleId: "no-cross-feature-import", line: 5 },
+      { ruleId: "no-cross-feature-import", line: 6 },
+      { ruleId: "no-upward-layer-import", line: 7 },
+    ],
+  );
+
+  // Escape hatch works for intentional exceptions
+  const ignoredCrossFeature = [
+    "// guardrail-ignore no-cross-feature-import: temporary migration adapter",
+    'import { usePlan } from "@/features/billing/api/billing.queries";',
+  ].join("\n");
+  assert.equal(
+    evaluatePostEdit("src/features/auth/components/Login.tsx", ignoredCrossFeature).warnings.length,
+    0,
+  );
+
+  // Dormant in src/app/, colocated test files, and brownfield non-feature repos
+  const appComposition = [
+    'import { Login } from "@/features/auth/components/Login";',
+    'import { BillingPage } from "@/features/billing/components/BillingPage";',
+    'import { http } from "@/shared/api/http";',
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/app/router.tsx", appComposition).warnings.length, 0);
+  assert.equal(
+    evaluatePostEdit("src/features/auth/Login.test.tsx", featureViolations).warnings.length,
+    0,
+  );
+  assert.equal(evaluatePostEdit("src/components/Navbar.tsx", appComposition).warnings.length, 0);
+});
+
 test("post-edit-guard honors guardrail-ignore only when a reason is provided and skips hook files", () => {
   const withReason = [
     "// guardrail-ignore no-unsafe-dom-sink: sanitized upstream via DOMPurify",
@@ -518,6 +590,8 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
   assert.equal(syntaxCheck.status, 0, `eslint.config.mjs syntax error: ${syntaxCheck.stderr}`);
   const eslintContent = fs.readFileSync(eslintTemplate, "utf8");
   assert.match(eslintContent, /\*\*\/\*\.\{js,jsx,ts,tsx\}/);
+  assert.match(eslintContent, /\*\*\/src\/shared\/\*\*\/\*\.\{ts,tsx\}/);
+  assert.match(eslintContent, /\*\*\/src\/features\/\*\*\/\*\.\{ts,tsx\}/);
 
   const tsconfigTemplate = path.join(REPO_ROOT, "templates", "tsconfig.strict.json");
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigTemplate, "utf8"));
@@ -534,7 +608,8 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 7);
+  assert.ok(result.checkedRules.length >= 8);
+  assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
   assert.ok(result.checkedSkills.length >= 2);
   assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));
   assert.ok(result.checkedSkills.includes(".claude/skills/add-feature/SKILL.md"));
