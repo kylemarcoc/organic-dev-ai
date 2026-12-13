@@ -235,6 +235,69 @@ export function resolveTscInvocation(filePath, projectRoot) {
 }
 
 /**
+ * Splits `tsc --noEmit --pretty false` diagnostics into those belonging to `editedFilePath`
+ * versus cross-file downstream diagnostics in other files.
+ * @param {string} rawOutput
+ * @param {string} editedFilePath
+ * @param {string} tscCwd
+ * @returns {{ editedFileLines: string[], otherFileLines: string[], hasFileScopedDiagnostics: boolean }}
+ */
+export function partitionTscDiagnostics(rawOutput, editedFilePath, tscCwd) {
+  const lines = rawOutput
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((l) => l.trimEnd())
+    .filter((l) => l.length > 0);
+
+  const absEdited = path.resolve(editedFilePath);
+  const relEdited = path.relative(tscCwd, absEdited).replace(/\\/g, "/");
+  const isWin = process.platform === "win32";
+  const normalizePath = (p) => {
+    const clean = p.replace(/\\/g, "/").replace(/^\.\//, "");
+    return isWin ? clean.toLowerCase() : clean;
+  };
+  const editedRelNorm = normalizePath(relEdited);
+  const editedAbsNorm = normalizePath(absEdited);
+
+  const editedFileLines = [];
+  const otherFileLines = [];
+  let hasFileScopedDiagnostics = false;
+  let currentBucket = "edited";
+
+  for (const line of lines) {
+    const diagMatch = line.match(/^([^(\s][^(\r\n]*?)\(\d+,\d+\):\s*(?:error|warning)\s+TS\d+:/);
+    if (diagMatch) {
+      hasFileScopedDiagnostics = true;
+      const diagPath = diagMatch[1].trim();
+      const diagNorm = normalizePath(diagPath);
+      const diagResolvedNorm = normalizePath(path.resolve(tscCwd, diagPath));
+      if (
+        diagNorm === editedRelNorm ||
+        diagNorm === editedAbsNorm ||
+        diagResolvedNorm === editedAbsNorm
+      ) {
+        currentBucket = "edited";
+        editedFileLines.push(line);
+      } else {
+        currentBucket = "other";
+        otherFileLines.push(line);
+      }
+      continue;
+    }
+
+    // Indented continuation lines stay attached to the preceding diagnostic's bucket
+    if (/^\s+/.test(line) && hasFileScopedDiagnostics) {
+      if (currentBucket === "edited") editedFileLines.push(line);
+      else otherFileLines.push(line);
+    } else {
+      editedFileLines.push(line);
+    }
+  }
+
+  return { editedFileLines, otherFileLines, hasFileScopedDiagnostics };
+}
+
+/**
  * Formats and caps multi-line tool output so diagnostics remain concise for Claude.
  * Optionally prioritizes lines referencing `editedFilePath`.
  * @param {string} rawOutput
@@ -352,10 +415,30 @@ export function evaluateStaticAnalysis(filePath, options = {}) {
           message: `TypeScript check could not run (${run.error.message}); skipping typecheck.`,
         });
       } else if (run.status !== 0) {
-        result.blocking.push({
-          tool: "tsc",
-          message: formatDiagnostics(combined || `tsc exited with code ${run.status}.`, absFile),
-        });
+        const partitioned = partitionTscDiagnostics(combined, absFile, tscInv.cwd);
+        if (partitioned.editedFileLines.length > 0 || !partitioned.hasFileScopedDiagnostics) {
+          const primaryRaw =
+            partitioned.editedFileLines.length > 0
+              ? partitioned.editedFileLines.join("\n")
+              : combined || `tsc exited with code ${run.status}.`;
+          result.blocking.push({
+            tool: "tsc",
+            message: formatDiagnostics(primaryRaw, absFile),
+          });
+          if (partitioned.otherFileLines.length > 0) {
+            result.warnings.push({
+              tool: "tsc",
+              message: `Additional type errors in other files (will also be verified at Stop):\n${formatDiagnostics(partitioned.otherFileLines.join("\n"))}`,
+            });
+          }
+        } else {
+          // Edited file itself has zero TS errors; surface cross-file errors as non-blocking
+          // context mid-refactor so Claude can update callers before the Stop hook enforces them.
+          result.warnings.push({
+            tool: "tsc",
+            message: `Edited file passed typecheck, but downstream files currently have type errors (enforced before stopping):\n${formatDiagnostics(partitioned.otherFileLines.join("\n"))}`,
+          });
+        }
       }
     }
   }

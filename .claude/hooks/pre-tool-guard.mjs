@@ -3,8 +3,10 @@
  * Claude Code PreToolUse Guardrail Hook
  *
  * Deterministically blocks high-risk operations before execution:
- * - Reading, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
- * - Destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`)
+ * - Reading, grepping, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
+ * - Destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`, `--no-verify`)
+ * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`)
+ * - Unapproved package publishing (`npm`/`pnpm`/`yarn`/`bun publish` without `--dry-run`) and catastrophic recursive deletes
  *
  * Exit codes:
  * - 0: Allowed (or non-applicable tool)
@@ -15,7 +17,47 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit"]);
+const WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
 const SAFE_ENV_BASENAMES = new Set([".env.example", ".env.sample", ".env.template"]);
+const LOCKFILE_BASENAMES = new Set([
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "yarn.lock",
+  "bun.lock",
+  "bun.lockb",
+]);
+const CRITICAL_DELETE_TARGETS = new Set([
+  "/",
+  "\\",
+  ".",
+  "./",
+  "..",
+  "../",
+  "~",
+  "~/",
+  "*",
+  "src",
+  "src/",
+  ".git",
+  ".git/",
+  ".claude",
+  ".claude/",
+]);
+
+/**
+ * Checks whether a path targets a package manager lockfile.
+ * @param {string} targetPath
+ * @returns {boolean}
+ */
+export function isLockfilePath(targetPath) {
+  if (!targetPath || typeof targetPath !== "string") {
+    return false;
+  }
+  const normalized = targetPath.replace(/\\/g, "/").trim().replace(/^["']|["']$/g, "");
+  const base = path.posix.basename(normalized).toLowerCase();
+  return LOCKFILE_BASENAMES.has(base);
+}
 
 /**
  * Checks whether a path targets a real `.env` file rather than a safe template.
@@ -173,6 +215,18 @@ function checkGitSegment(segment) {
     );
   }
 
+  if (subcommand === "commit" && rest.some((t) => t === "--no-verify" || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(t))) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git commit --no-verify` / `-n`: bypassing pre-commit hooks requires explicit user approval.",
+    );
+  }
+
+  if (subcommand === "push" && rest.some((t) => t === "--no-verify")) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git push --no-verify`: bypassing pre-push hooks requires explicit user approval.",
+    );
+  }
+
   if (subcommand === "add" && rest.some((t) => isBlockedEnvPath(t))) {
     reasons.push(
       "[security.md] Blocked staging a real `.env` file with `git add`. Keep `.env` files untracked and document placeholders in `.env.example`.",
@@ -183,14 +237,39 @@ function checkGitSegment(segment) {
 }
 
 /**
- * Checks whether a shell command reads or prints a real `.env` file directly.
+ * Checks whether a shell command reads, searches, copies, or prints a real `.env` file or dumps environment secrets.
  * @param {string} segment
  * @returns {string[]}
  */
 function checkEnvReadSegment(segment) {
   const reasons = [];
+
+  // 1. Direct shell input redirection from a real `.env` file (e.g., `< .env` or `< .env.local`)
+  const redirMatches = [...segment.matchAll(/(?:^|\s)<\s*(?:"([^"]+)"|'([^']+)'|([^\s;|&>]+))/g)];
+  for (const m of redirMatches) {
+    const target = m[1] ?? m[2] ?? m[3] ?? "";
+    if (isBlockedEnvPath(target)) {
+      reasons.push(
+        `[security.md] Blocked reading real environment file \`${target}\` via shell redirection. Inspect \`.env.example\` instead.`,
+      );
+      return reasons;
+    }
+  }
+
+  // 2. Dumping the full process environment (could leak secrets into transcript)
+  if (
+    /^(?:printenv|env)\s*$/i.test(segment) ||
+    /^(?:Get-ChildItem|gci|ls|dir)\s+env:\s*$/i.test(segment)
+  ) {
+    reasons.push(
+      "[security.md] Blocked dumping full environment variables. Check specific non-secret keys or `.env.example` instead.",
+    );
+    return reasons;
+  }
+
+  // 3. File-reading, searching, or copying commands targeting a real `.env` file
   const match = segment.match(
-    /^(?:cat|type|head|tail|less|more|Get-Content|gc)\b\s+(.*)$/i,
+    /^(?:cat|type|head|tail|less|more|bat|nl|strings|sed|awk|grep|egrep|fgrep|rg|jq|cp|mv|Get-Content|gc|Select-String|sls|Copy-Item|Move-Item)\b\s+(.*)$/i,
   );
   if (!match) {
     return reasons;
@@ -201,11 +280,81 @@ function checkEnvReadSegment(segment) {
     if (token.startsWith("-")) continue;
     if (isBlockedEnvPath(token)) {
       reasons.push(
-        `[security.md] Blocked reading real environment file \`${token.replace(/^["']|["']$/g, "")}\`. Inspect \`.env.example\` instead so secrets are not exposed.`,
+        `[security.md] Blocked accessing real environment file \`${token.replace(/^["']|["']$/g, "")}\`. Inspect \`.env.example\` instead so secrets are not exposed.`,
       );
       break;
     }
   }
+  return reasons;
+}
+
+/**
+ * Checks for unapproved package publishes or catastrophic recursive deletes.
+ * @param {string} segment
+ * @returns {string[]}
+ */
+function checkDangerousShellSegment(segment) {
+  const reasons = [];
+
+  // 1. Block package publishing unless `--dry-run` is explicitly passed
+  const pubMatch = segment.match(/^(?:npm|pnpm|yarn|bun)(?:\.cmd|\.exe)?\s+publish\b(.*)$/i);
+  if (pubMatch) {
+    const rest = pubMatch[1] ?? "";
+    if (!/(?:^|\s)--dry-run(?:\s|$)/.test(rest)) {
+      reasons.push(
+        "[core-workflow.md] Blocked package `publish` command: publishing requires explicit user approval (use `--dry-run` to inspect).",
+      );
+    }
+  }
+
+  // 2. Block catastrophic `rm -rf` on root, home, repo root, `src`, `.git`, or wildcard
+  const rmMatch = segment.match(/^rm(?:\.exe)?\s+(.*)$/i);
+  if (rmMatch) {
+    const tokens = rmMatch[1].match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+    let hasRecursive = false;
+    let hasForce = false;
+    const targets = [];
+    for (const tok of tokens) {
+      if (tok === "--recursive") hasRecursive = true;
+      else if (tok === "--force") hasForce = true;
+      else if (/^-[a-zA-Z]+$/.test(tok)) {
+        if (/[rR]/.test(tok)) hasRecursive = true;
+        if (/f/.test(tok)) hasForce = true;
+      } else if (!tok.startsWith("-")) {
+        targets.push(tok.replace(/^["']|["']$/g, ""));
+      }
+    }
+    if (hasRecursive && hasForce) {
+      const dangerous = targets.find((t) => CRITICAL_DELETE_TARGETS.has(t.replace(/\\/g, "/")));
+      if (dangerous) {
+        reasons.push(
+          `[core-workflow.md] Blocked destructive \`rm -rf ${dangerous}\`: deleting root or core repository directories requires explicit user approval.`,
+        );
+      }
+    }
+  }
+
+  // 3. Block catastrophic PowerShell `Remove-Item -Recurse -Force` on critical targets
+  const psRmMatch = segment.match(/^(?:Remove-Item|ri|del|rd|rmdir)\b\s+(.*)$/i);
+  if (psRmMatch) {
+    const rest = psRmMatch[1];
+    const hasRecurse = /(?:^|\s)-Recurse\b/i.test(rest);
+    const hasForce = /(?:^|\s)-Force\b/i.test(rest);
+    if (hasRecurse && hasForce) {
+      const tokens = rest.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
+      for (const tok of tokens) {
+        if (tok.startsWith("-")) continue;
+        const cleaned = tok.replace(/^["']|["']$/g, "").replace(/\\/g, "/");
+        if (CRITICAL_DELETE_TARGETS.has(cleaned)) {
+          reasons.push(
+            `[core-workflow.md] Blocked destructive recursive delete on \`${cleaned}\`: deleting root or core repository directories requires explicit user approval.`,
+          );
+          break;
+        }
+      }
+    }
+  }
+
   return reasons;
 }
 
@@ -230,6 +379,25 @@ export function evaluatePreTool(payload) {
         `[security.md] Blocked ${toolName} on \`${filePath}\`. Real \`.env\` files must stay untracked and protected; read or update \`.env.example\` with safe placeholder values instead.`,
       );
     }
+    if (WRITE_TOOLS.has(toolName) && isLockfilePath(filePath)) {
+      reasons.push(
+        `[core-workflow.md] Blocked direct ${toolName} on lockfile \`${filePath}\`. Update dependencies through your package manager (\`npm\`, \`pnpm\`, \`yarn\`, or \`bun\`) instead of hand-editing lockfiles.`,
+      );
+    }
+  }
+
+  if (toolName === "Grep") {
+    const grepPath = toolInput.path ?? "";
+    const grepGlob = toolInput.glob ?? "";
+    if (isBlockedEnvPath(grepPath)) {
+      reasons.push(
+        `[security.md] Blocked Grep on real environment file \`${grepPath}\`. Inspect \`.env.example\` instead so secrets are not exposed.`,
+      );
+    } else if (typeof grepGlob === "string" && isBlockedEnvPath(grepGlob.replace(/^\*\*\//, ""))) {
+      reasons.push(
+        `[security.md] Blocked Grep targeting real environment files via glob \`${grepGlob}\`. Inspect \`.env.example\` instead.`,
+      );
+    }
   }
 
   if (toolName === "Bash") {
@@ -238,6 +406,7 @@ export function evaluatePreTool(payload) {
       const segment = stripLeadingEnvAssignments(rawSegment);
       reasons.push(...checkGitSegment(segment));
       reasons.push(...checkEnvReadSegment(segment));
+      reasons.push(...checkDangerousShellSegment(segment));
     }
   }
 

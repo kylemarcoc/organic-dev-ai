@@ -16,6 +16,20 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findExtendedReactIssues, findPackageJsonIssues } from "./checks/react-extended-checks.mjs";
+import {
+  containsJsxTokens,
+  findCallOpenParenAfterOptionalGenerics,
+  findComponentBodyBraceIndices,
+  findMatchingPunctToken,
+  hasValidIgnore,
+  isPascalComponentName,
+  maskBlockComments,
+  parseImportClauseBindings,
+  splitCallArgsTokens,
+  stripInlineLineComment,
+  tokenizeJsTs,
+} from "./checks/tokenizer.mjs";
 
 const MAX_FILE_BYTES = 512 * 1024;
 const MAX_CYCLE_DEPTH = 20;
@@ -74,6 +88,7 @@ const JSX_TSX_RE = /\.(?:tsx|jsx)$/i;
 const HTML_RE = /\.html$/i;
 const CSS_RE = /\.css$/i;
 const ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
+const PACKAGE_JSON_RE = /(?:^|\/)package\.json$/i;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
 
 const SECRET_PATTERNS = [
@@ -111,97 +126,6 @@ const SENSITIVE_STORAGE_KEY_RE =
 const REMOVED_ROUTER_V5_EXPORTS = new Set(["Switch", "Redirect", "useHistory", "withRouter"]);
 const FOCUSED_TEST_ROOTS = new Set(["test", "it", "describe", "suite", "context", "specify"]);
 const REMOVED_REACT_DOM_EXPORTS = new Set(["render", "hydrate", "findDOMNode"]);
-
-function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Checks whether a line or its preceding line carries a valid reason-bearing ignore directive.
- * @param {string[]} lines
- * @param {number} index
- * @param {string} ruleId
- * @returns {boolean}
- */
-function hasValidIgnore(lines, index, ruleId) {
-  const directiveRe = new RegExp(`guardrail-ignore\\s+${escapeRegex(ruleId)}\\s*:(.*)$`);
-  for (const candidateIdx of [index, index - 1]) {
-    if (candidateIdx < 0 || candidateIdx >= lines.length) continue;
-    const match = lines[candidateIdx].match(directiveRe);
-    if (!match) continue;
-    const reason = match[1].replace(/\*\/\s*$/, "").replace(/-->\s*$/, "").trim();
-    if (reason.length > 0) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Strips a trailing `// ...` comment outside quotes so comment prose does not trigger code checks.
- * @param {string} line
- * @returns {string}
- */
-function stripInlineLineComment(line) {
-  let quote = null;
-  for (let i = 0; i < line.length; i += 1) {
-    const ch = line[i];
-    if (quote) {
-      if (ch === "\\" && i + 1 < line.length) {
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === "`") {
-      quote = ch;
-      continue;
-    }
-    if (ch === "/" && line[i + 1] === "/") {
-      return line.slice(0, i);
-    }
-  }
-  return line;
-}
-
-/**
- * Computes per-line block-comment state for C-style `/* ... *\/` and HTML `<!-- ... -->` comments.
- * Returns lines with block comments masked out so code patterns skip commented blocks cleanly.
- * @param {string[]} lines
- * @param {boolean} isHtml
- * @returns {string[]}
- */
-function maskBlockComments(lines, isHtml) {
-  const openToken = isHtml ? "<!--" : "/*";
-  const closeToken = isHtml ? "-->" : "*/";
-  let inBlock = false;
-
-  return lines.map((line) => {
-    let result = "";
-    let i = 0;
-    while (i < line.length) {
-      if (inBlock) {
-        const closeIdx = line.indexOf(closeToken, i);
-        if (closeIdx === -1) {
-          break;
-        }
-        i = closeIdx + closeToken.length;
-        inBlock = false;
-        continue;
-      }
-      const openIdx = line.indexOf(openToken, i);
-      if (openIdx === -1) {
-        result += line.slice(i);
-        break;
-      }
-      result += line.slice(i, openIdx);
-      i = openIdx + openToken.length;
-      inBlock = true;
-    }
-    return result;
-  });
-}
 
 /**
  * Checks whether a `target="_blank"` attribute on `lines[index]` is paired with `noopener`
@@ -860,205 +784,6 @@ function buildAliasContext(startFileAbs) {
 }
 
 /**
- * Skips a JS/TS template literal starting right after the opening backtick, respecting `${...}`.
- * @param {string} src
- * @param {number} idx
- * @param {{ lineIdx: number }} state
- * @returns {number}
- */
-function skipTemplateLiteral(src, idx, state) {
-  let i = idx;
-  while (i < src.length) {
-    const ch = src[i];
-    if (ch === "\\" && i + 1 < src.length) {
-      if (src[i + 1] === "\n") state.lineIdx += 1;
-      i += 2;
-      continue;
-    }
-    if (ch === "\n") {
-      state.lineIdx += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === "`") {
-      return i + 1;
-    }
-    if (ch === "$" && src[i + 1] === "{") {
-      i = skipTemplateExpression(src, i + 2, state);
-      continue;
-    }
-    i += 1;
-  }
-  return i;
-}
-
-/**
- * Skips a `${ ... }` expression inside a template literal until its matching `}`.
- * @param {string} src
- * @param {number} idx
- * @param {{ lineIdx: number }} state
- * @returns {number}
- */
-function skipTemplateExpression(src, idx, state) {
-  let i = idx;
-  let depth = 1;
-  while (i < src.length && depth > 0) {
-    const ch = src[i];
-    const next = src[i + 1];
-    if (ch === "\n") {
-      state.lineIdx += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < src.length && src[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") state.lineIdx += 1;
-        i += 1;
-      }
-      i = Math.min(src.length, i + 2);
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      i += 1;
-      while (i < src.length && src[i] !== quote && src[i] !== "\n") {
-        if (src[i] === "\\" && i + 1 < src.length) {
-          if (src[i + 1] === "\n") state.lineIdx += 1;
-          i += 2;
-          continue;
-        }
-        i += 1;
-      }
-      if (i < src.length && src[i] === quote) i += 1;
-      continue;
-    }
-    if (ch === "`") {
-      i = skipTemplateLiteral(src, i + 1, state);
-      continue;
-    }
-    if (ch === "{") {
-      depth += 1;
-    } else if (ch === "}") {
-      depth -= 1;
-    }
-    i += 1;
-  }
-  return i;
-}
-
-/**
- * Tokenizes JS/TS source with comment, string, and template awareness while tracking 0-based lines.
- * @param {string} src
- * @returns {Array<{ type: "ident" | "string" | "punct" | "other", value: string, lineIdx: number }>}
- */
-function tokenizeJsTs(src) {
-  const tokens = [];
-  const state = { lineIdx: 0 };
-  let i = 0;
-
-  while (i < src.length) {
-    const ch = src[i];
-    const next = src[i + 1];
-
-    if (ch === "\n") {
-      state.lineIdx += 1;
-      i += 1;
-      continue;
-    }
-    if (ch === " " || ch === "\t" || ch === "\r" || ch === "\f" || ch === "\v") {
-      i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "/") {
-      i += 2;
-      while (i < src.length && src[i] !== "\n") i += 1;
-      continue;
-    }
-    if (ch === "/" && next === "*") {
-      i += 2;
-      while (i < src.length && !(src[i] === "*" && src[i + 1] === "/")) {
-        if (src[i] === "\n") state.lineIdx += 1;
-        i += 1;
-      }
-      i = Math.min(src.length, i + 2);
-      continue;
-    }
-    if (ch === "`") {
-      const startLine = state.lineIdx;
-      i = skipTemplateLiteral(src, i + 1, state);
-      tokens.push({ type: "other", value: "`", lineIdx: startLine });
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      const quote = ch;
-      const startLine = state.lineIdx;
-      let val = "";
-      i += 1;
-      while (i < src.length && src[i] !== quote && src[i] !== "\n") {
-        if (src[i] === "\\" && i + 1 < src.length) {
-          if (src[i + 1] === "\n") {
-            state.lineIdx += 1;
-            i += 2;
-            continue;
-          }
-          val += src[i + 1];
-          i += 2;
-          continue;
-        }
-        val += src[i];
-        i += 1;
-      }
-      const closed = i < src.length && src[i] === quote;
-      if (closed) {
-        i += 1;
-        tokens.push({ type: "string", value: val, lineIdx: startLine });
-      }
-      continue;
-    }
-    if (
-      (ch >= "a" && ch <= "z") ||
-      (ch >= "A" && ch <= "Z") ||
-      ch === "_" ||
-      ch === "$"
-    ) {
-      const start = i;
-      i += 1;
-      while (i < src.length && /[A-Za-z0-9_$]/.test(src[i])) {
-        i += 1;
-      }
-      tokens.push({ type: "ident", value: src.slice(start, i), lineIdx: state.lineIdx });
-      continue;
-    }
-    if (
-      ch === "{" ||
-      ch === "}" ||
-      ch === "(" ||
-      ch === ")" ||
-      ch === "[" ||
-      ch === "]" ||
-      ch === ";" ||
-      ch === "," ||
-      ch === "*" ||
-      ch === "."
-    ) {
-      tokens.push({ type: "punct", value: ch, lineIdx: state.lineIdx });
-      i += 1;
-      continue;
-    }
-    tokens.push({ type: "other", value: ch, lineIdx: state.lineIdx });
-    i += 1;
-  }
-
-  return tokens;
-}
-
-/**
  * Checks whether every specifier inside a `{ ... }` named import/export list is marked `type`.
  * Empty `{}` returns `false` because `import {} from "./mod"` still evaluates module side effects.
  * @param {Array<{ type: string, value: string }>} innerTokens
@@ -1561,194 +1286,6 @@ function findCircularDependencies(filePath, content) {
 }
 
 /**
- * Skips optional TypeScript generic type arguments `<...>` starting at `idx` when immediately
- * followed by `(`. Returns the index of `(` or `-1` if `idx` does not lead to a call.
- * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
- * @param {number} idx
- * @returns {number}
- */
-function findCallOpenParenAfterOptionalGenerics(tokens, idx) {
-  if (idx >= tokens.length) return -1;
-  if (tokens[idx].type === "punct" && tokens[idx].value === "(") {
-    return idx;
-  }
-  if (tokens[idx].type !== "other" || tokens[idx].value !== "<") {
-    return -1;
-  }
-  let angleDepth = 0;
-  let parenDepth = 0;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-  for (let i = idx; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    if (t.type === "punct") {
-      if (t.value === "(") parenDepth += 1;
-      else if (t.value === ")") parenDepth = Math.max(0, parenDepth - 1);
-      else if (t.value === "{") braceDepth += 1;
-      else if (t.value === "}") braceDepth = Math.max(0, braceDepth - 1);
-      else if (t.value === "[") bracketDepth += 1;
-      else if (t.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
-      else if (t.value === ";" && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
-        return -1;
-      }
-    } else if (t.type === "other" && parenDepth === 0 && braceDepth === 0 && bracketDepth === 0) {
-      if (t.value === "<") {
-        angleDepth += 1;
-      } else if (t.value === ">" && tokens[i - 1]?.value !== "=") {
-        angleDepth -= 1;
-        if (angleDepth === 0) {
-          return tokens[i + 1]?.type === "punct" && tokens[i + 1]?.value === "(" ? i + 1 : -1;
-        }
-      }
-    }
-  }
-  return -1;
-}
-
-/**
- * Splits a call expression's argument list starting at `openParenIdx` (`(`) into top-level
- * argument token slices. Returns `null` if unbalanced.
- * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
- * @param {number} openParenIdx
- * @returns {{ args: Array<Array<{ type: string, value: string, lineIdx: number }>>, closeParenIdx: number } | null}
- */
-function splitCallArgsTokens(tokens, openParenIdx) {
-  if (tokens[openParenIdx]?.type !== "punct" || tokens[openParenIdx]?.value !== "(") {
-    return null;
-  }
-  const args = [];
-  let current = [];
-  let parenDepth = 1;
-  let braceDepth = 0;
-  let bracketDepth = 0;
-
-  for (let i = openParenIdx + 1; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    if (t.type === "punct") {
-      if (t.value === "(") {
-        parenDepth += 1;
-      } else if (t.value === ")") {
-        parenDepth -= 1;
-        if (parenDepth === 0) {
-          if (current.length > 0) {
-            args.push(current);
-          }
-          return { args, closeParenIdx: i };
-        }
-      } else if (t.value === "{") {
-        braceDepth += 1;
-      } else if (t.value === "}") {
-        braceDepth = Math.max(0, braceDepth - 1);
-      } else if (t.value === "[") {
-        bracketDepth += 1;
-      } else if (t.value === "]") {
-        bracketDepth = Math.max(0, bracketDepth - 1);
-      } else if (t.value === "," && parenDepth === 1 && braceDepth === 0 && bracketDepth === 0) {
-        args.push(current);
-        current = [];
-        continue;
-      }
-    }
-    current.push(t);
-  }
-  return null;
-}
-
-/**
- * Finds the matching closing punctuation token index for `(`, `{`, or `[`.
- * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
- * @param {number} openIdx
- * @param {string} openChar
- * @param {string} closeChar
- * @returns {number}
- */
-function findMatchingPunctToken(tokens, openIdx, openChar, closeChar) {
-  if (tokens[openIdx]?.type !== "punct" || tokens[openIdx]?.value !== openChar) {
-    return -1;
-  }
-  let depth = 0;
-  for (let i = openIdx; i < tokens.length; i += 1) {
-    const t = tokens[i];
-    if (t.type === "punct") {
-      if (t.value === openChar) depth += 1;
-      else if (t.value === closeChar) {
-        depth -= 1;
-        if (depth === 0) return i;
-      }
-    }
-  }
-  return -1;
-}
-
-/**
- * Parses non-type default and named bindings from an ES `import <clause> from "<spec>"` clause.
- * @param {Array<{ type: string, value: string }>} clause
- * @returns {Array<{ imported: string, local: string }>}
- */
-function parseImportClauseBindings(clause) {
-  const bindings = [];
-  if (clause.length === 0) return bindings;
-
-  let i = 0;
-  // Default import: `import Foo from "..."` or `import Foo, { ... } from "..."`
-  if (clause[i].type === "ident" && clause[i].value !== "type") {
-    bindings.push({ imported: "default", local: clause[i].value });
-    i += 1;
-    if (clause[i]?.type === "punct" && clause[i]?.value === ",") {
-      i += 1;
-    }
-  }
-
-  // Named imports: `{ a, b as c, type T }`
-  if (clause[i]?.type === "punct" && clause[i]?.value === "{") {
-    const inner = [];
-    i += 1;
-    while (i < clause.length && !(clause[i].type === "punct" && clause[i].value === "}")) {
-      inner.push(clause[i]);
-      i += 1;
-    }
-
-    const groups = [];
-    let current = [];
-    for (const t of inner) {
-      if (t.type === "punct" && t.value === ",") {
-        if (current.length > 0) {
-          groups.push(current);
-          current = [];
-        }
-        continue;
-      }
-      current.push(t);
-    }
-    if (current.length > 0) groups.push(current);
-
-    for (const g of groups) {
-      if (
-        g.length >= 2 &&
-        g[0].type === "ident" &&
-        g[0].value === "type" &&
-        !(g[1].type === "ident" && g[1].value === "as")
-      ) {
-        continue;
-      }
-      if (g.length === 1 && g[0].type === "ident") {
-        bindings.push({ imported: g[0].value, local: g[0].value });
-      } else if (
-        g.length >= 3 &&
-        g[0].type === "ident" &&
-        g[1].type === "ident" &&
-        g[1].value === "as" &&
-        g[2].type === "ident"
-      ) {
-        bindings.push({ imported: g[0].value, local: g[2].value });
-      }
-    }
-  }
-
-  return bindings;
-}
-
-/**
  * Checks whether a block body `{ ... }` directly returns a fresh object or array literal at its
  * own function level (ignoring nested functions/arrows).
  * @param {Array<{ type: string, value: string }>} blockTokens
@@ -1964,146 +1501,6 @@ function persistOptionsMissingPartialize(optionsTokens) {
  * @param {Array<{ type: string, value: string, lineIdx: number }>} tokens
  * @returns {Set<number>}
  */
-function findComponentBodyBraceIndices(tokens) {
-  const componentBraces = new Set();
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const t = tokens[i];
-
-    // `function ComponentName(...) { ... }`
-    if (
-      t.type === "ident" &&
-      t.value === "function" &&
-      tokens[i + 1]?.type === "ident" &&
-      /^[A-Z]/.test(tokens[i + 1].value)
-    ) {
-      const openParen = findCallOpenParenAfterOptionalGenerics(tokens, i + 2);
-      if (openParen !== -1) {
-        const closeParen = findMatchingPunctToken(tokens, openParen, "(", ")");
-        if (closeParen !== -1) {
-          for (let j = closeParen + 1; j < tokens.length; j += 1) {
-            if (tokens[j].type === "punct" && tokens[j].value === "{") {
-              componentBraces.add(j);
-              break;
-            }
-            if (tokens[j].type === "punct" && tokens[j].value === ";") {
-              break;
-            }
-          }
-        }
-      }
-      continue;
-    }
-
-    // `const ComponentName = (...) => { ... }` / `const ComponentName: FC = function(...) { ... }`
-    if (
-      t.type === "ident" &&
-      (t.value === "const" || t.value === "let" || t.value === "var") &&
-      tokens[i + 1]?.type === "ident" &&
-      /^[A-Z]/.test(tokens[i + 1].value)
-    ) {
-      let eqIdx = -1;
-      let braceDepth = 0;
-      let parenDepth = 0;
-      let bracketDepth = 0;
-      for (let j = i + 2; j < tokens.length; j += 1) {
-        const cur = tokens[j];
-        if (cur.type === "punct") {
-          if (cur.value === "{") braceDepth += 1;
-          else if (cur.value === "}") braceDepth = Math.max(0, braceDepth - 1);
-          else if (cur.value === "(") parenDepth += 1;
-          else if (cur.value === ")") parenDepth = Math.max(0, parenDepth - 1);
-          else if (cur.value === "[") bracketDepth += 1;
-          else if (cur.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
-          else if (cur.value === ";" && braceDepth === 0 && parenDepth === 0 && bracketDepth === 0) {
-            break;
-          }
-        } else if (
-          braceDepth === 0 &&
-          parenDepth === 0 &&
-          bracketDepth === 0 &&
-          cur.type === "other" &&
-          cur.value === "=" &&
-          tokens[j + 1]?.value !== ">"
-        ) {
-          eqIdx = j;
-          break;
-        }
-      }
-
-      if (eqIdx === -1) continue;
-
-      // Scan forward from `=` (allowing wrappers like `memo(...)` / `forwardRef(...)`) to arrow or function body
-      let cursor = eqIdx + 1;
-      for (let step = 0; step < 3; step += 1) {
-        if (tokens[cursor]?.type === "ident" && tokens[cursor + 1]?.value === ".") {
-          cursor += 2;
-        }
-        if (
-          tokens[cursor]?.type === "ident" &&
-          (tokens[cursor].value === "memo" || tokens[cursor].value === "forwardRef")
-        ) {
-          const openP = findCallOpenParenAfterOptionalGenerics(tokens, cursor + 1);
-          if (openP !== -1) {
-            cursor = openP + 1;
-            continue;
-          }
-        }
-        break;
-      }
-
-      if (tokens[cursor]?.type === "ident" && tokens[cursor].value === "function") {
-        let fnIdx = cursor + 1;
-        if (tokens[fnIdx]?.type === "ident") fnIdx += 1;
-        const openP = findCallOpenParenAfterOptionalGenerics(tokens, fnIdx);
-        const closeP = openP !== -1 ? findMatchingPunctToken(tokens, openP, "(", ")") : -1;
-        if (closeP !== -1) {
-          for (let j = closeP + 1; j < tokens.length; j += 1) {
-            if (tokens[j].type === "punct" && tokens[j].value === "{") {
-              componentBraces.add(j);
-              break;
-            }
-            if (tokens[j].type === "punct" && tokens[j].value === ";") break;
-          }
-        }
-        continue;
-      }
-
-      // Arrow component: `(...) => { ... }` or `props => { ... }`
-      let pDepth = 0;
-      let bDepth = 0;
-      let brDepth = 0;
-      for (let j = cursor; j < tokens.length - 1; j += 1) {
-        const cur = tokens[j];
-        if (cur.type === "punct") {
-          if (cur.value === "(") pDepth += 1;
-          else if (cur.value === ")") pDepth = Math.max(0, pDepth - 1);
-          else if (cur.value === "{") bDepth += 1;
-          else if (cur.value === "}") bDepth = Math.max(0, bDepth - 1);
-          else if (cur.value === "[") brDepth += 1;
-          else if (cur.value === "]") brDepth = Math.max(0, brDepth - 1);
-          else if (cur.value === ";" && pDepth === 0 && bDepth === 0 && brDepth === 0) break;
-        } else if (
-          pDepth === 0 &&
-          bDepth === 0 &&
-          brDepth === 0 &&
-          cur.type === "other" &&
-          cur.value === "=" &&
-          tokens[j + 1]?.type === "other" &&
-          tokens[j + 1]?.value === ">"
-        ) {
-          if (tokens[j + 2]?.type === "punct" && tokens[j + 2]?.value === "{") {
-            componentBraces.add(j + 2);
-          }
-          break;
-        }
-      }
-    }
-  }
-
-  return componentBraces;
-}
-
 /**
  * Finds deterministic Zustand v5 guardrail violations and warnings across store and consumer files.
  * @param {string} filePath
@@ -2544,32 +1941,6 @@ function findZustandIssues(filePath, content, isTestFile) {
  * @param {string | undefined} name
  * @returns {boolean}
  */
-function isPascalComponentName(name) {
-  return typeof name === "string" && /^[A-Z][A-Za-z0-9]*$/.test(name) && /[a-z]/.test(name);
-}
-
-/**
- * Checks whether a token range contains JSX closing/self-closing syntax (`</` or `/>`),
- * which reliably distinguishes React component definitions from plain helper functions.
- * @param {Array<{ type: string, value: string }>} tokens
- * @param {number} startIdx
- * @param {number} endIdx
- * @returns {boolean}
- */
-function containsJsxTokens(tokens, startIdx, endIdx) {
-  const limit = Math.min(tokens.length - 1, endIdx);
-  for (let i = Math.max(0, startIdx); i < limit; i += 1) {
-    const cur = tokens[i];
-    const next = tokens[i + 1];
-    if (cur.type === "other" && next.type === "other") {
-      if ((cur.value === "<" && next.value === "/") || (cur.value === "/" && next.value === ">")) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
 /**
  * Checks whether an `outline-none` usage on `lineIndex` is paired with a visible focus replacement
  * (`focus-visible:*`, `focus:ring*`, or `focus:outline-*` other than `outline-none`) in the same
@@ -3235,6 +2606,7 @@ export function evaluatePostEdit(filePath, content) {
   const isHtml = HTML_RE.test(normalized);
   const isCss = CSS_RE.test(normalized);
   const isEnvTemplate = ENV_TEMPLATE_RE.test(normalized);
+  const isPackageJson = PACKAGE_JSON_RE.test(normalized);
   const isTestFile = isJsTs && TEST_FILE_RE.test(normalized);
   const isSrcClient = isJsTs && /(?:^|\/)src\//i.test(normalized);
   const usesTanStackQuery = isJsTs && /@tanstack\/(?:react-)?query\b/.test(content);
@@ -3243,7 +2615,7 @@ export function evaluatePostEdit(filePath, content) {
   const usesZod = isJsTs && /["']zod(?:\/[^"']*)?["']/.test(content);
   const featureLayer = isJsTs && !isTestFile ? detectFeatureLayer(normalized) : null;
 
-  if (!isJsTs && !isHtml && !isCss && !isEnvTemplate) {
+  if (!isJsTs && !isHtml && !isCss && !isEnvTemplate && !isPackageJson) {
     return { skipped: true, skipReason: "unsupported-extension", blocking: [], warnings: [] };
   }
 
@@ -3872,6 +3244,30 @@ export function evaluatePostEdit(filePath, content) {
 
     // 20c. React 19, React Router v7, Vite, storage, test-focus & logging checks
     for (const hit of findReactAppIssues(content, { isJsxTsx, isTestFile, isSrcClient })) {
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+
+    // 20d. Extended React 19, TanStack Query v5, Router v7, A11y, Zod v4 & effect-cleanup checks
+    const rhfBlockedIndexKeyLines = new Set(
+      blocking.filter((f) => f.ruleId === "no-rhf-field-array-index-key").map((f) => f.line - 1),
+    );
+    for (const hit of findExtendedReactIssues(content, codeLines, {
+      isJsxTsx,
+      isTestFile,
+      isSrcClient,
+      usesTanStackQuery,
+      usesZod,
+    })) {
+      if (hit.ruleId === "no-array-index-key" && rhfBlockedIndexKeyLines.has(hit.lineIndex)) {
+        continue;
+      }
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+  }
+
+  // 20e. package.json legacy/incompatible dependency checks
+  if (isPackageJson) {
+    for (const hit of findPackageJsonIssues(content, lines)) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }
