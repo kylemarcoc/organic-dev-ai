@@ -329,7 +329,7 @@ test("post-edit-guard enforces React Hook Form Tier 1 blocks and Tier 2 warnings
     '  const { fields } = useFieldArray({ control: form.control, name: "tags" });',
     '  const email = useWatch({ control: form.control, name: "email" });',
     '  const scopedWatch = form.watch("email");',
-    "  const sub = form.watch((data) => console.log(data));",
+    "  const sub = form.watch((data) => onChange(data));",
     '  const { ref, ...nameField } = form.register("name");',
     "  return (",
     "    <form>",
@@ -1235,6 +1235,255 @@ test("post-edit-guard warns on unshaken library imports and render-blocking HTML
   assert.ok(scriptWarnings.every((w) => w.sourceRule === "performance.md"));
 });
 
+test("post-edit-guard enforces React 19, Vite, Router v7, A11y, Tailwind v4, Security, and Test Focus checks", () => {
+  // 1. Tier 1: no-react-dom-render & no-lazy-in-component
+  const badReact19 = [
+    'import React, { lazy, lazy as reactLazy } from "react";',
+    'import ReactDOM, { render, findDOMNode } from "react-dom";',
+    "ReactDOM.render(<App />, document.getElementById('root'));",
+    "ReactDOM.hydrate(<App />, document.getElementById('root'));",
+    "render(<App />, document.getElementById('root'));",
+    "findDOMNode(node);",
+    "export function Shell() {",
+    '  const LazyA = React.lazy(() => import("./A"));',
+    '  const LazyB = lazy(() => import("./B"));',
+    '  const LazyC = reactLazy(() => import("./C"));',
+    "  return <div><LazyA /><LazyB /><LazyC /></div>;",
+    "}",
+  ].join("\n");
+  const react19Res = evaluatePostEdit("src/Shell.tsx", badReact19);
+  assert.deepEqual(
+    react19Res.blocking.map((b) => b.ruleId),
+    [
+      "no-react-dom-render",
+      "no-react-dom-render",
+      "no-react-dom-render",
+      "no-react-dom-render",
+      "no-lazy-in-component",
+      "no-lazy-in-component",
+      "no-lazy-in-component",
+    ],
+  );
+  assert.ok(react19Res.blocking.every((b) => b.sourceRule === "react-vite.md"));
+
+  // Valid React 19 createRoot, module-scope lazy, and Testing Library render() should pass cleanly
+  const cleanReact19 = [
+    'import { lazy, Suspense, useEffect } from "react";',
+    'import { createRoot } from "react-dom/client";',
+    'const SettingsPage = lazy(() => import("./SettingsPage"));',
+    "export function App() {",
+    "  useEffect(() => {",
+    "    document.title = 'Home';",
+    "  }, []);",
+    "  return <Suspense fallback={null}><SettingsPage /></Suspense>;",
+    "}",
+    "createRoot(document.getElementById('root')!).render(<App />);",
+  ].join("\n");
+  assert.deepEqual(evaluatePostEdit("src/App.tsx", cleanReact19).blocking, []);
+  assert.deepEqual(evaluatePostEdit("src/App.tsx", cleanReact19).warnings, []);
+
+  const rtlTest = [
+    'import { render, screen } from "@testing-library/react";',
+    'test("renders", () => {',
+    "  render(<App />);",
+    '  expect(screen.getByText("ok")).toBeVisible();',
+    "});",
+  ].join("\n");
+  assert.deepEqual(evaluatePostEdit("src/App.test.tsx", rtlTest).blocking, []);
+  assert.deepEqual(evaluatePostEdit("src/App.test.tsx", rtlTest).warnings, []);
+
+  // 2. Tier 1: no-vite-secret-env (JS/TS + .env.example)
+  const badViteEnv = [
+    "export const secret = import.meta.env.VITE_API_SECRET;",
+    "export const pass = import.meta.env.VITE_DB_PASSWORD;",
+    "export const priv = import.meta.env.VITE_PRIVATE_KEY;",
+    "export const pub = import.meta.env.VITE_API_BASE_URL;",
+    "export const key = import.meta.env.VITE_PUBLIC_KEY;",
+  ].join("\n");
+  const viteEnvRes = evaluatePostEdit("src/shared/config/env.ts", badViteEnv);
+  assert.deepEqual(
+    viteEnvRes.blocking.map((b) => b.ruleId),
+    ["no-vite-secret-env", "no-vite-secret-env", "no-vite-secret-env"],
+  );
+  assert.ok(viteEnvRes.blocking.every((b) => b.sourceRule === "security.md"));
+
+  const envExample = [
+    "# VITE_API_SECRET should never be exposed",
+    "VITE_API_BASE_URL=https://api.example.com",
+    "VITE_STRIPE_SECRET_KEY=placeholder",
+  ].join("\n");
+  const envExampleRes = evaluatePostEdit(".env.example", envExample);
+  assert.deepEqual(
+    envExampleRes.blocking.map((b) => b.ruleId),
+    ["no-vite-secret-env"],
+  );
+
+  // 3. Tier 1: no-focused-test (blocks in tests, ignores string literals and non-test files)
+  const focusedTest = [
+    'test.only("only this", () => {});',
+    'it.only("only it", () => {});',
+    'describe.only("only suite", () => {});',
+    'test.describe.only("playwright suite", () => {});',
+    'fit("focused it", () => {});',
+    'fdescribe("focused suite", () => {});',
+    'const doc = "test.only( should not match inside a string )";',
+  ].join("\n");
+  const focusedRes = evaluatePostEdit("e2e/login.spec.ts", focusedTest);
+  assert.deepEqual(
+    focusedRes.blocking.map((b) => b.ruleId),
+    [
+      "no-focused-test",
+      "no-focused-test",
+      "no-focused-test",
+      "no-focused-test",
+      "no-focused-test",
+      "no-focused-test",
+    ],
+  );
+  assert.ok(focusedRes.blocking.every((b) => b.sourceRule === "testing.md"));
+  assert.equal(
+    evaluatePostEdit("src/helper.ts", 'export const x = () => describe.only("not a test file");')
+      .blocking.length,
+    0,
+  );
+
+  // 4. Tier 2: no-process-env-in-client, no-console-log-in-src, no-storage-auth-token, no-effect-missing-deps
+  const clientWarningsSample = [
+    'import React, { useEffect } from "react";',
+    "export function SessionSync() {",
+    "  const mode = process.env.NODE_ENV;",
+    "  console.log(mode);",
+    "  console.warn('allowed diagnostic');",
+    '  localStorage.setItem("access_token", "tok");',
+    '  window.sessionStorage.setItem("jwt", "tok");',
+    '  localStorage.setItem("theme", "dark");',
+    '  localStorage.setItem("design_tokens", "v1");',
+    "  useEffect(() => {",
+    "    document.title = mode;",
+    "  });",
+    "  React.useLayoutEffect(() => {",
+    "    document.body.dataset.ready = '1';",
+    "  });",
+    "  return <div />;",
+    "}",
+  ].join("\n");
+  const clientRes = evaluatePostEdit("src/features/auth/components/SessionSync.tsx", clientWarningsSample);
+  assert.deepEqual(clientRes.blocking, []);
+  assert.deepEqual(
+    clientRes.warnings.map((w) => w.ruleId),
+    [
+      "no-process-env-in-client",
+      "no-console-log-in-src",
+      "no-storage-auth-token",
+      "no-storage-auth-token",
+      "no-effect-missing-deps",
+      "no-effect-missing-deps",
+    ],
+  );
+
+  // Non-src configs/scripts and test files are exempt from client-only process.env / console.log / storage checks
+  const viteConfigSample = [
+    "const port = Number(process.env.PORT ?? 5173);",
+    "console.log('starting on', port);",
+    "export default { server: { port } };",
+  ].join("\n");
+  assert.deepEqual(evaluatePostEdit("vite.config.ts", viteConfigSample).warnings, []);
+
+  const testStorageSample = [
+    'localStorage.setItem("access_token", "fixture");',
+    "console.log(process.env.CI);",
+  ].join("\n");
+  assert.deepEqual(evaluatePostEdit("src/auth.test.ts", testStorageSample).warnings, []);
+
+  // 5. Tier 2: no-react-router-dom-import
+  const badRouter = [
+    'import { BrowserRouter, Link } from "react-router-dom";',
+    'import { Switch, useHistory } from "react-router";',
+    "export const r = [BrowserRouter, Link, Switch, useHistory];",
+  ].join("\n");
+  const routerRes = evaluatePostEdit("src/app/router.tsx", badRouter);
+  assert.deepEqual(routerRes.blocking, []);
+  assert.deepEqual(
+    routerRes.warnings.map((w) => w.ruleId),
+    ["no-react-router-dom-import", "no-react-router-dom-import"],
+  );
+  assert.ok(routerRes.warnings.every((w) => w.sourceRule === "react-router.md"));
+
+  const cleanRouter = [
+    'import { createBrowserRouter, Link, useNavigate } from "react-router";',
+    "export const r = [createBrowserRouter, Link, useNavigate];",
+  ].join("\n");
+  assert.deepEqual(evaluatePostEdit("src/app/router.tsx", cleanRouter).warnings, []);
+
+  // 6. Tier 2: no-nested-component-def
+  const nestedComp = [
+    "export function ParentList({ items }: { items: string[] }) {",
+    "  function RowItem({ label }: { label: string }) {",
+    "    return <li>{label}</li>;",
+    "  }",
+    "  const EmptyState = () => <p>Empty</p>;",
+    "  const FormatLabel = (s: string) => s.trim().toUpperCase();",
+    "  const MAX_ITEMS = 50;",
+    "  return (",
+    "    <ul>",
+    "      {items.length === 0 ? <EmptyState /> : items.slice(0, MAX_ITEMS).map((x) => <RowItem key={x} label={FormatLabel(x)} />)}",
+    "    </ul>",
+    "  );",
+    "}",
+  ].join("\n");
+  const nestedRes = evaluatePostEdit("src/components/ParentList.tsx", nestedComp);
+  assert.deepEqual(nestedRes.blocking, []);
+  assert.deepEqual(
+    nestedRes.warnings.map((w) => w.ruleId),
+    ["no-nested-component-def", "no-nested-component-def"],
+  );
+
+  // 7. Tier 2: no-tailwind-v3-directives
+  const badCss = [
+    "@tailwind base;",
+    "@tailwind components;",
+    "@tailwind utilities;",
+  ].join("\n");
+  const cssRes = evaluatePostEdit("src/styles/index.css", badCss);
+  assert.deepEqual(cssRes.blocking, []);
+  assert.deepEqual(
+    cssRes.warnings.map((w) => w.ruleId),
+    ["no-tailwind-v3-directives", "no-tailwind-v3-directives", "no-tailwind-v3-directives"],
+  );
+  assert.ok(cssRes.warnings.every((w) => w.sourceRule === "tailwind-css.md"));
+
+  const cleanCss = '@import "tailwindcss";\n@theme { --color-surface: #ffffff; }\n';
+  assert.deepEqual(evaluatePostEdit("src/styles/index.css", cleanCss).warnings, []);
+
+  // 8. Tier 2: no-outline-none-without-focus & no-positive-tabindex
+  const badA11y = [
+    "export function Controls() {",
+    "  return (",
+    "    <div>",
+    '      <button type="button" className="outline-none bg-blue-600">Bad</button>',
+    '      <button type="button" className="focus:outline-none text-sm">Also bad</button>',
+    '      <button type="button" tabIndex={2} className="outline-none focus-visible:ring-2">Positive tab</button>',
+    '      <button type="button" tabIndex={0} className="outline-none focus-visible:outline-2">Good</button>',
+    '      <div tabIndex={-1} className="focus:outline-none focus:ring-2">Good programmatic</div>',
+    "      {/* guardrail-ignore no-positive-tabindex: legacy kiosk hardware requirement */}",
+    '      <input tabIndex={1} />',
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const a11yRes = evaluatePostEdit("src/components/Controls.tsx", badA11y);
+  assert.deepEqual(a11yRes.blocking, []);
+  assert.deepEqual(
+    a11yRes.warnings.map((w) => w.ruleId),
+    [
+      "no-outline-none-without-focus",
+      "no-outline-none-without-focus",
+      "no-positive-tabindex",
+    ],
+  );
+  assert.ok(a11yRes.warnings.every((w) => w.sourceRule === "accessibility.md"));
+});
+
 test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalContext on Tier 2", (t) => {
   const dir = makeTempDir(t, "organic-post-hook-");
 
@@ -1432,6 +1681,10 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
   assert.match(eslintContent, /\*\*\/src\/features\/\*\/api\/\*\*\/\*\.\{ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/features\/\*\/lib\/\*\*\/\*\.\{ts,tsx\}/);
   assert.match(eslintContent, /name:\s*"lodash"/);
+  assert.match(eslintContent, /name:\s*"react-router-dom"/);
+  assert.match(eslintContent, /"no-console":\s*\["warn"/);
+  assert.match(eslintContent, /object:\s*"process"/);
+  assert.match(eslintContent, /@eslint-react\/eslint-plugin/);
 
   const tsconfigTemplate = path.join(REPO_ROOT, "templates", "tsconfig.strict.json");
   const tsconfig = JSON.parse(fs.readFileSync(tsconfigTemplate, "utf8"));
@@ -1448,10 +1701,13 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 11);
+  assert.ok(result.checkedRules.length >= 14);
   assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/accessibility.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/error-handling.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/performance.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/react-hook-form.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/react-router.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/zod.md"));
   assert.ok(result.checkedSkills.length >= 2);
   assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));

@@ -104,6 +104,13 @@ const NON_ZUSTAND_STATE_PKGS = new Set([
   "mobx-react-lite",
   "jotai",
 ]);
+const VITE_SECRET_ENV_RE =
+  /\bVITE_(?:[A-Z0-9_]*_)?(?:SECRET|PRIVATE_KEY|PRIVATE_TOKEN|PASSWORD|PASSWD|SIGNING_KEY|ENCRYPTION_KEY)(?:_[A-Z0-9_]*)?\b/;
+const SENSITIVE_STORAGE_KEY_RE =
+  /(?:(?:access|refresh|id|auth|session|bearer|csrf|oauth|user)[_-]?token|^(?:token|jwt|auth|auth_?token|authToken|session_?id|sessionId)$|\bjwt\b|secret|password|passwd|credential|api[_-]?key)/i;
+const REMOVED_ROUTER_V5_EXPORTS = new Set(["Switch", "Redirect", "useHistory", "withRouter"]);
+const FOCUSED_TEST_ROOTS = new Set(["test", "it", "describe", "suite", "context", "specify"]);
+const REMOVED_REACT_DOM_EXPORTS = new Set(["render", "hydrate", "findDOMNode"]);
 
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -2532,6 +2539,676 @@ function findZustandIssues(filePath, content, isTestFile) {
 }
 
 /**
+ * Returns true if `name` is a PascalCase identifier with at least one lowercase letter
+ * (matching React component names like `Row`, `UIButton`, `Modal`, while excluding `API_URL`).
+ * @param {string | undefined} name
+ * @returns {boolean}
+ */
+function isPascalComponentName(name) {
+  return typeof name === "string" && /^[A-Z][A-Za-z0-9]*$/.test(name) && /[a-z]/.test(name);
+}
+
+/**
+ * Checks whether a token range contains JSX closing/self-closing syntax (`</` or `/>`),
+ * which reliably distinguishes React component definitions from plain helper functions.
+ * @param {Array<{ type: string, value: string }>} tokens
+ * @param {number} startIdx
+ * @param {number} endIdx
+ * @returns {boolean}
+ */
+function containsJsxTokens(tokens, startIdx, endIdx) {
+  const limit = Math.min(tokens.length - 1, endIdx);
+  for (let i = Math.max(0, startIdx); i < limit; i += 1) {
+    const cur = tokens[i];
+    const next = tokens[i + 1];
+    if (cur.type === "other" && next.type === "other") {
+      if ((cur.value === "<" && next.value === "/") || (cur.value === "/" && next.value === ">")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks whether an `outline-none` usage on `lineIndex` is paired with a visible focus replacement
+ * (`focus-visible:*`, `focus:ring*`, or `focus:outline-*` other than `outline-none`) in the same
+ * tag/class window.
+ * @param {string[]} maskedLines
+ * @param {number} lineIndex
+ * @returns {boolean}
+ */
+function hasVisibleFocusReplacement(maskedLines, lineIndex) {
+  const start = Math.max(0, lineIndex - 3);
+  const end = Math.min(maskedLines.length - 1, lineIndex + 3);
+  const windowLines = maskedLines.slice(start, end + 1);
+  let lineOffset = 0;
+  for (let idx = 0; idx < lineIndex - start; idx += 1) {
+    lineOffset += windowLines[idx].length + 1;
+  }
+  const windowText = windowLines.join("\n");
+  const curLine = maskedLines[lineIndex] ?? "";
+  const localMatch = /(?:^|[\s"'`])(?:focus:)?outline-none(?=[\s"'`]|$)/.exec(curLine);
+  if (!localMatch) return true;
+
+  const matchPos = lineOffset + localMatch.index;
+  let scopeSlice = curLine;
+
+  // Prefer the exact enclosing JSX/HTML opening tag (`<...>`) when present
+  const tagStart = windowText.lastIndexOf("<", matchPos);
+  const prevTagClose = windowText.lastIndexOf(">", matchPos);
+  if (tagStart !== -1 && tagStart > prevTagClose) {
+    const tagEnd = windowText.indexOf(">", matchPos);
+    scopeSlice = windowText.slice(tagStart, tagEnd === -1 ? windowText.length : tagEnd + 1);
+  } else {
+    // Fallback for multi-line class helpers like `cn("outline-none", "focus-visible:ring-2")`
+    const parenStart = windowText.lastIndexOf("(", matchPos);
+    const prevParenClose = windowText.lastIndexOf(")", matchPos);
+    if (parenStart !== -1 && parenStart > prevParenClose) {
+      const parenEnd = windowText.indexOf(")", matchPos);
+      scopeSlice = windowText.slice(parenStart, parenEnd === -1 ? windowText.length : parenEnd + 1);
+    }
+  }
+
+  return (
+    /\bfocus-visible:(?:outline-|ring\b|ring-|border-)/.test(scopeSlice) ||
+    /\bfocus:(?:ring\b|ring-|outline-(?!none\b))/.test(scopeSlice)
+  );
+}
+
+/**
+ * Finds token-accurate React 19, React Router v7, Vite client, storage security, test focus,
+ * and logging guardrail findings in a single pass over JS/TS tokens.
+ * @param {string} content
+ * @param {{ isJsxTsx: boolean, isTestFile: boolean, isSrcClient: boolean }} ctx
+ * @returns {Array<{ severity: "block" | "warn", ruleId: string, sourceRule: string, lineIndex: number, message: string, remediation: string }>}
+ */
+function findReactAppIssues(content, ctx) {
+  const { isJsxTsx, isTestFile, isSrcClient } = ctx;
+  const tokens = tokenizeJsTs(content);
+  const findings = [];
+
+  const reactNamespaces = new Set(["React"]);
+  const reactLazyNames = new Set();
+  const reactDomNamespaces = new Set(["ReactDOM"]);
+  const removedReactDomLocals = new Set();
+
+  // Pass 1: Top-level import analysis (react, react-dom, react-router-dom / v5 router APIs)
+  let braceDepth = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const atTopLevel = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+
+    if (atTopLevel && tok.type === "ident" && tok.value === "import" && prev?.value !== ".") {
+      const next = tokens[i + 1];
+      if (!next) break;
+      if (next.type === "string") {
+        i += 1;
+        continue;
+      }
+      if (next.type === "punct" && (next.value === "(" || next.value === ".")) {
+        continue;
+      }
+
+      const clause = [];
+      let j = i + 1;
+      let innerBrace = 0;
+      let foundFrom = -1;
+      while (j < tokens.length) {
+        const t = tokens[j];
+        if (innerBrace === 0 && t.type === "punct" && t.value === ";") break;
+        if (
+          innerBrace === 0 &&
+          t.type === "ident" &&
+          t.value === "from" &&
+          tokens[j + 1]?.type === "string"
+        ) {
+          foundFrom = j;
+          break;
+        }
+        if (t.type === "punct" && t.value === "{") innerBrace += 1;
+        else if (t.type === "punct" && t.value === "}") innerBrace = Math.max(0, innerBrace - 1);
+        clause.push(t);
+        j += 1;
+      }
+
+      if (foundFrom !== -1) {
+        const specifier = tokens[foundFrom + 1].value;
+        const isWholeTypeImport =
+          clause.length > 1 &&
+          clause[0].type === "ident" &&
+          clause[0].value === "type" &&
+          !(clause[1].type === "punct" && clause[1].value === ",");
+
+        // Namespace import: `import * as Foo from "..."`
+        let nsLocal = null;
+        if (
+          clause.length >= 3 &&
+          clause[0].type === "punct" &&
+          clause[0].value === "*" &&
+          clause[1].type === "ident" &&
+          clause[1].value === "as" &&
+          clause[2].type === "ident"
+        ) {
+          nsLocal = clause[2].value;
+        }
+
+        const bindings = isWholeTypeImport ? [] : parseImportClauseBindings(clause);
+
+        if (specifier === "react") {
+          if (nsLocal) reactNamespaces.add(nsLocal);
+          for (const b of bindings) {
+            if (b.imported === "default") reactNamespaces.add(b.local);
+            else if (b.imported === "lazy") reactLazyNames.add(b.local);
+          }
+        } else if (specifier === "react-dom") {
+          if (nsLocal) reactDomNamespaces.add(nsLocal);
+          for (const b of bindings) {
+            if (b.imported === "default") reactDomNamespaces.add(b.local);
+            else if (REMOVED_REACT_DOM_EXPORTS.has(b.imported)) {
+              removedReactDomLocals.add(b.local);
+            }
+          }
+        } else if (
+          specifier === "react-router-dom" ||
+          specifier.startsWith("react-router-dom/")
+        ) {
+          findings.push({
+            severity: "warn",
+            ruleId: "no-react-router-dom-import",
+            sourceRule: "react-router.md",
+            lineIndex: tok.lineIdx,
+            message: `Importing from \`"${specifier}"\` is legacy in React Router v7.`,
+            remediation:
+              'Import router APIs directly from `"react-router"` in React Router v7 apps.',
+          });
+        } else if (specifier === "react-router" && !isWholeTypeImport) {
+          const removed = bindings
+            .map((b) => b.imported)
+            .filter((name) => REMOVED_ROUTER_V5_EXPORTS.has(name));
+          if (removed.length > 0) {
+            findings.push({
+              severity: "warn",
+              ruleId: "no-react-router-dom-import",
+              sourceRule: "react-router.md",
+              lineIndex: tok.lineIdx,
+              message: `Removed legacy React Router v5 API imported from \`"react-router"\` (${removed.join(", ")}).`,
+              remediation:
+                "Replace legacy v5 APIs with React Router v7 equivalents (`createBrowserRouter`/`<Routes>`, `<Navigate replace />`, `useNavigate()`).",
+            });
+          }
+        }
+
+        i = foundFrom + 1;
+        continue;
+      }
+    }
+
+    if (tok.type === "punct") {
+      if (tok.value === "{") braceDepth += 1;
+      else if (tok.value === "}") braceDepth = Math.max(0, braceDepth - 1);
+      else if (tok.value === "(") parenDepth += 1;
+      else if (tok.value === ")") parenDepth = Math.max(0, parenDepth - 1);
+      else if (tok.value === "[") bracketDepth += 1;
+      else if (tok.value === "]") bracketDepth = Math.max(0, bracketDepth - 1);
+    }
+  }
+
+  const componentBraces = findComponentBodyBraceIndices(tokens);
+  const scopeStack = [];
+
+  // Pass 2: Evaluate calls, declarations, and member expressions
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    const prev = i > 0 ? tokens[i - 1] : null;
+    const prev2 = i > 1 ? tokens[i - 2] : null;
+
+    if (tok.type === "punct") {
+      if (tok.value === "{") {
+        scopeStack.push(componentBraces.has(i) ? "component" : "other");
+      } else if (tok.value === "}") {
+        scopeStack.pop();
+      }
+      continue;
+    }
+
+    if (tok.type !== "ident") continue;
+
+    const inComponent = scopeStack.includes("component");
+    const isDeclOrMetaPrev =
+      prev?.type === "ident" &&
+      (prev.value === "function" ||
+        prev.value === "import" ||
+        prev.value === "export" ||
+        prev.value === "typeof" ||
+        prev.value === "new");
+
+    // A. no-react-dom-render (Tier 1: block)
+    if (
+      reactDomNamespaces.has(tok.value) &&
+      prev?.value !== "." &&
+      !isDeclOrMetaPrev &&
+      tokens[i + 1]?.type === "punct" &&
+      tokens[i + 1]?.value === "." &&
+      tokens[i + 2]?.type === "ident" &&
+      REMOVED_REACT_DOM_EXPORTS.has(tokens[i + 2].value)
+    ) {
+      const openP = findCallOpenParenAfterOptionalGenerics(tokens, i + 3);
+      if (openP !== -1) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-react-dom-render",
+          sourceRule: "react-vite.md",
+          lineIndex: tok.lineIdx,
+          message: `\`${tok.value}.${tokens[i + 2].value}(...)\` was removed in React 19.`,
+          remediation:
+            'Use `createRoot` / `hydrateRoot` from `"react-dom/client"` and standard `ref` props instead of `findDOMNode`.',
+        });
+      }
+      continue;
+    }
+
+    if (
+      removedReactDomLocals.has(tok.value) &&
+      prev?.value !== "." &&
+      !isDeclOrMetaPrev
+    ) {
+      const openP = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+      if (openP !== -1) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-react-dom-render",
+          sourceRule: "react-vite.md",
+          lineIndex: tok.lineIdx,
+          message: `Calling \`${tok.value}(...)\` imported from \`"react-dom"\` uses an API removed in React 19.`,
+          remediation:
+            'Use `createRoot` / `hydrateRoot` from `"react-dom/client"` and standard `ref` props instead of `findDOMNode`.',
+        });
+      }
+      continue;
+    }
+
+    // B. no-lazy-in-component (Tier 1: block)
+    if (inComponent && !isDeclOrMetaPrev) {
+      if (
+        reactNamespaces.has(tok.value) &&
+        prev?.value !== "." &&
+        tokens[i + 1]?.type === "punct" &&
+        tokens[i + 1]?.value === "." &&
+        tokens[i + 2]?.type === "ident" &&
+        tokens[i + 2]?.value === "lazy"
+      ) {
+        const openP = findCallOpenParenAfterOptionalGenerics(tokens, i + 3);
+        if (openP !== -1) {
+          findings.push({
+            severity: "block",
+            ruleId: "no-lazy-in-component",
+            sourceRule: "react-vite.md",
+            lineIndex: tok.lineIdx,
+            message: `Calling \`${tok.value}.lazy(...)\` inside a component re-creates the lazy wrapper on every render and causes remount/Suspense loops.`,
+            remediation:
+              "Declare `React.lazy(() => import(...))` at module scope outside any component body.",
+          });
+          continue;
+        }
+      } else if (reactLazyNames.has(tok.value) && prev?.value !== ".") {
+        const openP = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+        if (openP !== -1) {
+          findings.push({
+            severity: "block",
+            ruleId: "no-lazy-in-component",
+            sourceRule: "react-vite.md",
+            lineIndex: tok.lineIdx,
+            message: `Calling \`${tok.value}(...)\` inside a component re-creates the lazy wrapper on every render and causes remount/Suspense loops.`,
+            remediation:
+              "Declare `lazy(() => import(...))` at module scope outside any component body.",
+          });
+          continue;
+        }
+      }
+    }
+
+    // C. no-nested-component-def (Tier 2: warn, non-test JSX/TSX inside component body)
+    if (inComponent && isJsxTsx && !isTestFile) {
+      if (tok.value === "function" && isPascalComponentName(tokens[i + 1]?.value)) {
+        const openP = findCallOpenParenAfterOptionalGenerics(tokens, i + 2);
+        const closeP = openP !== -1 ? findMatchingPunctToken(tokens, openP, "(", ")") : -1;
+        if (closeP !== -1) {
+          for (let j = closeP + 1; j < tokens.length; j += 1) {
+            if (tokens[j].type === "punct" && tokens[j].value === "{") {
+              const closeB = findMatchingPunctToken(tokens, j, "{", "}");
+              if (closeB !== -1 && containsJsxTokens(tokens, j, closeB)) {
+                findings.push({
+                  severity: "warn",
+                  ruleId: "no-nested-component-def",
+                  sourceRule: "react-vite.md",
+                  lineIndex: tok.lineIdx,
+                  message: `React component \`${tokens[i + 1].value}\` is declared inside another component body, causing unmount/remount and lost state on every parent render.`,
+                  remediation:
+                    "Hoist the component declaration to module scope and pass needed values via props.",
+                });
+              }
+              break;
+            }
+            if (tokens[j].type === "punct" && tokens[j].value === ";") break;
+          }
+        }
+      } else if (
+        (tok.value === "const" || tok.value === "let" || tok.value === "var") &&
+        isPascalComponentName(tokens[i + 1]?.value)
+      ) {
+        let eqIdx = -1;
+        let bD = 0;
+        let pD = 0;
+        let brD = 0;
+        for (let j = i + 2; j < tokens.length; j += 1) {
+          const cur = tokens[j];
+          if (cur.type === "punct") {
+            if (cur.value === "{") bD += 1;
+            else if (cur.value === "}") bD = Math.max(0, bD - 1);
+            else if (cur.value === "(") pD += 1;
+            else if (cur.value === ")") pD = Math.max(0, pD - 1);
+            else if (cur.value === "[") brD += 1;
+            else if (cur.value === "]") brD = Math.max(0, brD - 1);
+            else if (cur.value === ";" && bD === 0 && pD === 0 && brD === 0) break;
+          } else if (
+            bD === 0 &&
+            pD === 0 &&
+            brD === 0 &&
+            cur.type === "other" &&
+            cur.value === "=" &&
+            tokens[j + 1]?.value !== ">"
+          ) {
+            eqIdx = j;
+            break;
+          }
+        }
+
+        if (eqIdx !== -1) {
+          let cursor = eqIdx + 1;
+          for (let step = 0; step < 3; step += 1) {
+            if (tokens[cursor]?.type === "ident" && tokens[cursor + 1]?.value === ".") {
+              cursor += 2;
+            }
+            if (
+              tokens[cursor]?.type === "ident" &&
+              (tokens[cursor].value === "memo" || tokens[cursor].value === "forwardRef")
+            ) {
+              const openP = findCallOpenParenAfterOptionalGenerics(tokens, cursor + 1);
+              if (openP !== -1) {
+                cursor = openP + 1;
+                continue;
+              }
+            }
+            break;
+          }
+
+          let hasNestedJsx = false;
+          if (tokens[cursor]?.type === "ident" && tokens[cursor].value === "function") {
+            let fnIdx = cursor + 1;
+            if (tokens[fnIdx]?.type === "ident") fnIdx += 1;
+            const openP = findCallOpenParenAfterOptionalGenerics(tokens, fnIdx);
+            const closeP = openP !== -1 ? findMatchingPunctToken(tokens, openP, "(", ")") : -1;
+            if (closeP !== -1) {
+              for (let j = closeP + 1; j < tokens.length; j += 1) {
+                if (tokens[j].type === "punct" && tokens[j].value === "{") {
+                  const closeB = findMatchingPunctToken(tokens, j, "{", "}");
+                  if (closeB !== -1 && containsJsxTokens(tokens, j, closeB)) {
+                    hasNestedJsx = true;
+                  }
+                  break;
+                }
+                if (tokens[j].type === "punct" && tokens[j].value === ";") break;
+              }
+            }
+          } else {
+            let pD2 = 0;
+            let bD2 = 0;
+            let brD2 = 0;
+            for (let j = cursor; j < tokens.length - 1; j += 1) {
+              const cur = tokens[j];
+              if (cur.type === "punct") {
+                if (cur.value === "(") pD2 += 1;
+                else if (cur.value === ")") {
+                  if (pD2 === 0) break;
+                  pD2 -= 1;
+                } else if (cur.value === "{") bD2 += 1;
+                else if (cur.value === "}") {
+                  if (bD2 === 0) break;
+                  bD2 -= 1;
+                } else if (cur.value === "[") brD2 += 1;
+                else if (cur.value === "]") {
+                  if (brD2 === 0) break;
+                  brD2 -= 1;
+                } else if (cur.value === ";" && pD2 === 0 && bD2 === 0 && brD2 === 0) {
+                  break;
+                }
+              } else if (
+                pD2 === 0 &&
+                bD2 === 0 &&
+                brD2 === 0 &&
+                cur.type === "other" &&
+                cur.value === "=" &&
+                tokens[j + 1]?.type === "other" &&
+                tokens[j + 1]?.value === ">"
+              ) {
+                const bodyStart = j + 2;
+                if (tokens[bodyStart]?.type === "punct" && tokens[bodyStart]?.value === "{") {
+                  const closeB = findMatchingPunctToken(tokens, bodyStart, "{", "}");
+                  if (closeB !== -1 && containsJsxTokens(tokens, bodyStart, closeB)) {
+                    hasNestedJsx = true;
+                  }
+                } else if (tokens[bodyStart]?.type === "punct" && tokens[bodyStart]?.value === "(") {
+                  const closeP = findMatchingPunctToken(tokens, bodyStart, "(", ")");
+                  if (closeP !== -1 && containsJsxTokens(tokens, bodyStart, closeP)) {
+                    hasNestedJsx = true;
+                  }
+                } else if (bodyStart < tokens.length) {
+                  // Concise JSX arrow body: `const Row = () => <li />;`
+                  let exprEnd = bodyStart;
+                  let eP = 0;
+                  let eB = 0;
+                  let eBr = 0;
+                  while (exprEnd < tokens.length) {
+                    const eTok = tokens[exprEnd];
+                    if (eTok.type === "punct") {
+                      if (eTok.value === "(") eP += 1;
+                      else if (eTok.value === ")") {
+                        if (eP === 0) break;
+                        eP -= 1;
+                      } else if (eTok.value === "{") eB += 1;
+                      else if (eTok.value === "}") {
+                        if (eB === 0) break;
+                        eB -= 1;
+                      } else if (eTok.value === "[") eBr += 1;
+                      else if (eTok.value === "]") {
+                        if (eBr === 0) break;
+                        eBr -= 1;
+                      } else if (
+                        (eTok.value === ";" || eTok.value === ",") &&
+                        eP === 0 &&
+                        eB === 0 &&
+                        eBr === 0
+                      ) {
+                        break;
+                      }
+                    }
+                    exprEnd += 1;
+                  }
+                  if (containsJsxTokens(tokens, bodyStart, exprEnd)) {
+                    hasNestedJsx = true;
+                  }
+                }
+                break;
+              }
+            }
+          }
+
+          if (hasNestedJsx) {
+            findings.push({
+              severity: "warn",
+              ruleId: "no-nested-component-def",
+              sourceRule: "react-vite.md",
+              lineIndex: tok.lineIdx,
+              message: `React component \`${tokens[i + 1].value}\` is declared inside another component body, causing unmount/remount and lost state on every parent render.`,
+              remediation:
+                "Hoist the component declaration to module scope and pass needed values via props.",
+            });
+          }
+        }
+      }
+    }
+
+    // D. no-focused-test (Tier 1: block, test files only)
+    if (isTestFile && !isDeclOrMetaPrev) {
+      if (
+        FOCUSED_TEST_ROOTS.has(tok.value) &&
+        tokens[i + 1]?.type === "punct" &&
+        tokens[i + 1]?.value === "." &&
+        tokens[i + 2]?.type === "ident" &&
+        tokens[i + 2]?.value === "only" &&
+        tokens[i + 3]?.type === "punct" &&
+        tokens[i + 3]?.value === "("
+      ) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-focused-test",
+          sourceRule: "testing.md",
+          lineIndex: tok.lineIdx,
+          message: `Focused test \`${tok.value}.only(...)\` silently skips the rest of the test suite in CI.`,
+          remediation: `Remove \`.only\` from \`${tok.value}.only(...)\` before committing.`,
+        });
+        continue;
+      }
+
+      if (
+        (tok.value === "fit" || tok.value === "fdescribe") &&
+        prev?.value !== "." &&
+        tokens[i + 1]?.type === "punct" &&
+        tokens[i + 1]?.value === "("
+      ) {
+        findings.push({
+          severity: "block",
+          ruleId: "no-focused-test",
+          sourceRule: "testing.md",
+          lineIndex: tok.lineIdx,
+          message: `Focused test \`${tok.value}(...)\` silently skips the rest of the test suite in CI.`,
+          remediation: `Replace \`${tok.value}(...)\` with \`${tok.value.slice(1)}(...)\` before committing.`,
+        });
+        continue;
+      }
+    }
+
+    // E. no-process-env-in-client (Tier 2: warn, non-test src/ files)
+    if (
+      isSrcClient &&
+      !isTestFile &&
+      tok.value === "process" &&
+      prev?.value !== "." &&
+      tokens[i + 1]?.type === "punct" &&
+      tokens[i + 1]?.value === "." &&
+      tokens[i + 2]?.type === "ident" &&
+      tokens[i + 2]?.value === "env"
+    ) {
+      findings.push({
+        severity: "warn",
+        ruleId: "no-process-env-in-client",
+        sourceRule: "react-vite.md",
+        lineIndex: tok.lineIdx,
+        message:
+          "`process.env` is unavailable in Vite browser bundles and can throw `ReferenceError: process is not defined`.",
+        remediation:
+          "Use `import.meta.env.VITE_*` (or `import.meta.env.DEV` / `import.meta.env.MODE`) instead.",
+      });
+      continue;
+    }
+
+    // F. no-storage-auth-token (Tier 2: warn, non-test files)
+    if (
+      !isTestFile &&
+      (tok.value === "localStorage" || tok.value === "sessionStorage") &&
+      (prev?.value !== "." || (prev2?.type === "ident" && (prev2.value === "window" || prev2.value === "globalThis"))) &&
+      tokens[i + 1]?.type === "punct" &&
+      tokens[i + 1]?.value === "." &&
+      tokens[i + 2]?.type === "ident" &&
+      tokens[i + 2]?.value === "setItem" &&
+      tokens[i + 3]?.type === "punct" &&
+      tokens[i + 3]?.value === "("
+    ) {
+      const parsed = splitCallArgsTokens(tokens, i + 3);
+      const firstArg = parsed?.args?.[0];
+      if (
+        firstArg?.length === 1 &&
+        firstArg[0].type === "string" &&
+        SENSITIVE_STORAGE_KEY_RE.test(firstArg[0].value)
+      ) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-storage-auth-token",
+          sourceRule: "security.md",
+          lineIndex: tok.lineIdx,
+          message: `Storing sensitive key \`"${firstArg[0].value}"\` in \`${tok.value}\` exposes credentials to XSS.`,
+          remediation:
+            "Prefer `HttpOnly`, `SameSite`, `Secure` cookies (or short-lived in-memory tokens) instead of Web Storage.",
+        });
+      }
+      continue;
+    }
+
+    // G. no-console-log-in-src (Tier 2: warn, non-test src/ files)
+    if (
+      isSrcClient &&
+      !isTestFile &&
+      tok.value === "console" &&
+      (prev?.value !== "." || (prev2?.type === "ident" && (prev2.value === "window" || prev2.value === "globalThis"))) &&
+      tokens[i + 1]?.type === "punct" &&
+      tokens[i + 1]?.value === "." &&
+      tokens[i + 2]?.type === "ident" &&
+      tokens[i + 2]?.value === "log" &&
+      tokens[i + 3]?.type === "punct" &&
+      tokens[i + 3]?.value === "("
+    ) {
+      findings.push({
+        severity: "warn",
+        ruleId: "no-console-log-in-src",
+        sourceRule: "error-handling.md",
+        lineIndex: tok.lineIdx,
+        message: "Stray `console.log(...)` detected in client `src/` module.",
+        remediation:
+          "Remove debug logging or use a structured logger / `console.warn` / `console.error` for intentional diagnostics.",
+      });
+      continue;
+    }
+
+    // H. no-effect-missing-deps (Tier 2: warn)
+    if (
+      (tok.value === "useEffect" || tok.value === "useLayoutEffect") &&
+      !isDeclOrMetaPrev &&
+      (prev?.value !== "." || (prev2?.type === "ident" && reactNamespaces.has(prev2.value)))
+    ) {
+      const openP = findCallOpenParenAfterOptionalGenerics(tokens, i + 1);
+      const parsed = openP !== -1 ? splitCallArgsTokens(tokens, openP) : null;
+      if (parsed && parsed.args.length === 1) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-effect-missing-deps",
+          sourceRule: "react-vite.md",
+          lineIndex: tok.lineIdx,
+          message: `\`${tok.value}(...)\` called without a dependency array runs after every single render.`,
+          remediation:
+            "Pass an explicit dependency array (`[]` for mount-only or `[dep1, dep2]` for reactive external sync), or document intentional every-render execution with `guardrail-ignore`.",
+        });
+      }
+    }
+  }
+
+  return findings;
+}
+
+/**
  * Evaluates a file's contents against tiered deterministic guardrails.
  * @param {string} filePath
  * @param {string} content
@@ -2559,6 +3236,7 @@ export function evaluatePostEdit(filePath, content) {
   const isCss = CSS_RE.test(normalized);
   const isEnvTemplate = ENV_TEMPLATE_RE.test(normalized);
   const isTestFile = isJsTs && TEST_FILE_RE.test(normalized);
+  const isSrcClient = isJsTs && /(?:^|\/)src\//i.test(normalized);
   const usesTanStackQuery = isJsTs && /@tanstack\/(?:react-)?query\b/.test(content);
   const usesReactHookForm = isJsTs && /["']react-hook-form["']/.test(content);
   const usesRhfFieldArray = usesReactHookForm && /\buseFieldArray\b/.test(content);
@@ -2612,6 +3290,21 @@ export function evaluatePostEdit(filePath, content) {
         i,
         "Potential hardcoded secret or private key detected.",
         "Move the secret to an untracked `.env` file and use a safe placeholder in `.env.example` or fixtures.",
+      );
+    }
+
+    // 1b. no-vite-secret-env (Tier 1: block, JS/TS code & .env.* templates)
+    if (
+      (isJsTs && VITE_SECRET_ENV_RE.test(codeLine)) ||
+      (isEnvTemplate && !/^\s*#/.test(rawLine) && VITE_SECRET_ENV_RE.test(rawLine))
+    ) {
+      record(
+        "block",
+        "no-vite-secret-env",
+        "security.md",
+        i,
+        "`VITE_*` environment variable name suggests a secret or credential, which Vite bundles publicly into client JavaScript.",
+        "Keep secrets server-side without the `VITE_` prefix; expose only public client configuration via `VITE_*`.",
       );
     }
 
@@ -2884,6 +3577,49 @@ export function evaluatePostEdit(filePath, content) {
       );
     }
 
+    // 10b. no-tailwind-v3-directives
+    if (isCss && /@tailwind\s+(?:base|components|utilities)\b/i.test(codeLine)) {
+      record(
+        "warn",
+        "no-tailwind-v3-directives",
+        "tailwind-css.md",
+        i,
+        "Legacy Tailwind CSS v3 `@tailwind` directive detected.",
+        'Use Tailwind CSS v4 CSS-first `@import "tailwindcss";` and `@theme { ... }` instead.',
+      );
+    }
+
+    // 10c. no-outline-none-without-focus
+    if (
+      (isJsxTsx || isHtml) &&
+      /(?:^|[\s"'`])(?:focus:)?outline-none(?=[\s"'`]|$)/.test(codeLine) &&
+      !hasVisibleFocusReplacement(maskedLines, i)
+    ) {
+      record(
+        "warn",
+        "no-outline-none-without-focus",
+        "accessibility.md",
+        i,
+        "`outline-none` removes keyboard focus visibility without a replacement focus indicator.",
+        "Pair `outline-none` with a visible `focus-visible:outline-*` or `focus-visible:ring-*` class.",
+      );
+    }
+
+    // 10d. no-positive-tabindex
+    if (
+      (isJsxTsx || isHtml) &&
+      /\btabIndex\s*=\s*(?:\{\s*\+?[1-9]\d*\s*\}|["']\s*\+?[1-9]\d*\s*["'])/i.test(codeLine)
+    ) {
+      record(
+        "warn",
+        "no-positive-tabindex",
+        "accessibility.md",
+        i,
+        "Positive `tabIndex` overrides natural DOM tab order and disorients keyboard users.",
+        "Use `tabIndex={0}` for focusable controls, `tabIndex={-1}` for programmatic focus, or reorder the DOM.",
+      );
+    }
+
     // 11. no-test-sleep
     if (isTestFile && /\bnew\s+Promise\s*\([^;]*\bsetTimeout\s*\(/.test(codeLine)) {
       record(
@@ -3132,6 +3868,11 @@ export function evaluatePostEdit(filePath, content) {
   if (isJsTs) {
     for (const hit of findZustandIssues(filePath, content, isTestFile)) {
       record(hit.severity, hit.ruleId, "zustand.md", hit.lineIndex, hit.message, hit.remediation);
+    }
+
+    // 20c. React 19, React Router v7, Vite, storage, test-focus & logging checks
+    for (const hit of findReactAppIssues(content, { isJsxTsx, isTestFile, isSrcClient })) {
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }
 
