@@ -2793,7 +2793,7 @@ test("stop-verify reuses the previous tsc result when nothing changed and re-run
   const stop = (envOverrides = {}, extra = {}) =>
     evaluateStopVerification(repoDir, {
       changedFiles: [tsFile],
-      tscCacheDir: cacheDir,
+      cacheDir,
       env: { ...process.env, GUARDRAIL_SKIP_LINT: "1", MOCK_TSC_COUNTER: counterFile, ...envOverrides },
       ...extra,
     });
@@ -2832,8 +2832,8 @@ test("stop-verify reuses the previous tsc result when nothing changed and re-run
   assert.equal(afterDelete.typecheckRuns, 1);
   assert.equal(tscRuns(), 3);
 
-  // 6. GUARDRAIL_NO_TSC_CACHE=1 forces a re-run; omitting tscCacheDir never caches
-  assert.equal(stop({ MOCK_STOP_TSC: "pass", GUARDRAIL_NO_TSC_CACHE: "1" }).typecheckRuns, 1);
+  // 6. GUARDRAIL_NO_STOP_CACHE=1 forces a re-run; omitting cacheDir never caches
+  assert.equal(stop({ MOCK_STOP_TSC: "pass", GUARDRAIL_NO_STOP_CACHE: "1" }).typecheckRuns, 1);
   const uncached = evaluateStopVerification(repoDir, {
     changedFiles: [tsFile],
     env: { ...process.env, GUARDRAIL_SKIP_LINT: "1", MOCK_TSC_COUNTER: counterFile, MOCK_STOP_TSC: "pass" },
@@ -2844,6 +2844,119 @@ test("stop-verify reuses the previous tsc result when nothing changed and re-run
   // The cache lives outside the project tree
   assert.equal(fs.readdirSync(cacheDir).length, 1);
   assert.deepEqual(fs.readdirSync(repoDir).sort(), ["node_modules", "src", "tsc-runs.log", "tsconfig.json"]);
+});
+
+test("stop-verify reuses the previous ESLint result when nothing changed, alongside tsc in the same cache", (t) => {
+  const repoDir = makeTempDir(t, "organic-stop-lint-cache-");
+  const cacheDir = makeTempDir(t, "organic-stop-lint-cache-dir-");
+  const srcDir = path.join(repoDir, "src");
+  const eslintBinDir = path.join(repoDir, "node_modules", "eslint", "bin");
+  const tscBinDir = path.join(repoDir, "node_modules", "typescript", "bin");
+  const eslintCounter = path.join(repoDir, "eslint-runs.log");
+  const tscCounter = path.join(repoDir, "tsc-runs.log");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(eslintBinDir, { recursive: true });
+  fs.mkdirSync(tscBinDir, { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "eslint.config.mjs"), "export default [];\n", "utf8");
+  fs.writeFileSync(path.join(repoDir, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+  fs.writeFileSync(
+    path.join(eslintBinDir, "eslint.js"),
+    `
+    require("node:fs").appendFileSync(process.env.MOCK_ESLINT_COUNTER, "run\\n");
+    const mode = process.env.MOCK_STOP_ESLINT || "pass";
+    if (mode === "error") {
+      console.log("src/Widget.tsx\\n  1:10  error  Unexpected any  @typescript-eslint/no-explicit-any");
+      process.exit(1);
+    }
+    if (mode === "crash") {
+      console.error("Oops! Something went wrong in eslint.config.mjs");
+      process.exit(2);
+    }
+    process.exit(0);
+  `,
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(tscBinDir, "tsc"),
+    'require("node:fs").appendFileSync(process.env.MOCK_TSC_COUNTER, "run\\n"); process.exit(0);\n',
+    "utf8",
+  );
+
+  const widget = path.join(srcDir, "Widget.tsx");
+  fs.writeFileSync(widget, "export const Widget = () => <div />;\n", "utf8");
+  const runsOf = (file) => (fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").filter(Boolean).length : 0);
+  let mtimeBump = 0;
+  const touch = (content) => {
+    fs.writeFileSync(widget, content, "utf8");
+    mtimeBump += 5_000;
+    const when = new Date(Date.now() + mtimeBump);
+    fs.utimesSync(widget, when, when);
+  };
+  const stop = (envOverrides = {}) =>
+    evaluateStopVerification(repoDir, {
+      changedFiles: [widget],
+      cacheDir,
+      env: {
+        ...process.env,
+        GUARDRAIL_SKIP_TYPECHECK: "1",
+        MOCK_ESLINT_COUNTER: eslintCounter,
+        MOCK_TSC_COUNTER: tscCounter,
+        ...envOverrides,
+      },
+    });
+
+  // 1. First Stop runs ESLint and records the lint error
+  const first = stop({ MOCK_STOP_ESLINT: "error" });
+  assert.equal(first.blocked, true);
+  assert.equal(first.lintRuns, 1);
+  assert.ok(first.issues.some((i) => i.startsWith("[eslint]")));
+
+  // 2. Nothing changed: ESLint is skipped and the cached error is replayed (mock would now pass)
+  const unchanged = stop({ MOCK_STOP_ESLINT: "pass" });
+  assert.equal(unchanged.lintRuns, 0);
+  assert.equal(unchanged.lintCacheHits, 1);
+  assert.equal(unchanged.blocked, true);
+  assert.ok(unchanged.issues.some((i) => i.includes("no-explicit-any")));
+  assert.equal(runsOf(eslintCounter), 1);
+
+  // 3. The file changes: ESLint re-runs and the passing result replaces the cached error
+  touch("export const Widget = () => <section />;\n");
+  const edited = stop({ MOCK_STOP_ESLINT: "pass" });
+  assert.equal(edited.lintRuns, 1);
+  assert.equal(edited.blocked, false);
+
+  // 4. Unchanged again: cached pass, no ESLint run
+  const cachedPass = stop({ MOCK_STOP_ESLINT: "error" });
+  assert.equal(cachedPass.lintRuns, 0);
+  assert.equal(cachedPass.blocked, false);
+  assert.equal(runsOf(eslintCounter), 2);
+
+  // 5. An ESLint crash (exit 2) is inconclusive: it neither blocks nor gets cached
+  touch("export const Widget = () => <article />;\n");
+  const crashed = stop({ MOCK_STOP_ESLINT: "crash" });
+  assert.equal(crashed.blocked, false);
+  assert.equal(crashed.lintRuns, 1);
+  const afterCrash = stop({ MOCK_STOP_ESLINT: "error" });
+  assert.equal(afterCrash.lintRuns, 1);
+  assert.equal(afterCrash.blocked, true);
+  assert.equal(runsOf(eslintCounter), 4);
+
+  // 6. GUARDRAIL_NO_STOP_CACHE=1 forces a re-run
+  assert.equal(stop({ MOCK_STOP_ESLINT: "pass", GUARDRAIL_NO_STOP_CACHE: "1" }).lintRuns, 1);
+  assert.equal(runsOf(eslintCounter), 5);
+
+  // 7. tsc and ESLint entries share one cache file without overwriting each other
+  touch("export const Widget = () => <main />;\n");
+  const both = stop({ MOCK_STOP_ESLINT: "pass", GUARDRAIL_SKIP_TYPECHECK: "0" });
+  assert.equal(both.lintRuns, 1);
+  assert.equal(both.typecheckRuns, 1);
+  const bothCached = stop({ MOCK_STOP_ESLINT: "error", GUARDRAIL_SKIP_TYPECHECK: "0" });
+  assert.equal(bothCached.lintCacheHits, 1);
+  assert.equal(bothCached.typecheckCacheHits, 1);
+  assert.equal(bothCached.blocked, false);
+  assert.equal(runsOf(eslintCounter), 6);
+  assert.equal(runsOf(tscCounter), 1);
+  assert.equal(fs.readdirSync(cacheDir).length, 1);
 });
 
 test("every hook entry point catches main() rejections instead of crashing with an unhandled rejection", () => {

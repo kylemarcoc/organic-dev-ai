@@ -9,14 +9,15 @@
  *   (e.g., focused tests `.only`, hardcoded secrets, circular runtime dependencies, layer violations)
  * - Runs local `tsc --noEmit` once per affected `tsconfig.json` project when TS files were modified
  *   so cross-file type errors deferred during mid-refactor edits are caught before stopping
- * - Reuses the previous `tsc` result (pass or fail) when nothing changed since the last Stop: same HEAD,
- *   same changed/deleted file set, same file sizes and mtimes, same `tsc` invocation. The cache lives in the
- *   OS temp directory so it never shows up in the project's `git status`.
+ * - Reuses the previous `tsc` and ESLint results (pass or fail) when nothing changed since the last Stop:
+ *   same HEAD, same changed/deleted file set, same file sizes and mtimes, same tool invocation. The cache
+ *   lives in the OS temp directory so it never shows up in the project's `git status`.
  *
  * Environment opt-outs:
  * - GUARDRAIL_SKIP_STOP=1       Skip Stop verification entirely
  * - GUARDRAIL_SKIP_TYPECHECK=1  Skip TypeScript verification at Stop
- * - GUARDRAIL_NO_TSC_CACHE=1    Always re-run `tsc` at Stop, even when nothing changed
+ * - GUARDRAIL_SKIP_LINT=1       Skip ESLint verification at Stop
+ * - GUARDRAIL_NO_STOP_CACHE=1   Always re-run `tsc` and ESLint at Stop, even when nothing changed
  */
 
 import { spawnSync } from "node:child_process";
@@ -37,10 +38,10 @@ const MAX_FILE_BYTES = 512 * 1024;
 const MAX_DIAGNOSTIC_LINES = 25;
 const DEFAULT_TIMEOUT_MS = 25_000;
 const TS_EXT_RE = /\.(?:ts|tsx|mts|cts)$/i;
-const TSC_CACHE_VERSION = 1;
+const STOP_CACHE_VERSION = 2;
 
-/** Default location of the Stop-time `tsc` result cache (outside the project tree). */
-export const DEFAULT_TSC_CACHE_DIR = path.join(os.tmpdir(), "claude-guardrails-stop-tsc");
+/** Default location of the Stop-time `tsc`/ESLint result cache (outside the project tree). */
+export const DEFAULT_STOP_CACHE_DIR = path.join(os.tmpdir(), "claude-guardrails-stop-cache");
 
 /**
  * Lists modified, staged, and untracked files in `projectRoot` via `git status --porcelain`.
@@ -91,9 +92,9 @@ function readWorkspaceChanges(projectRoot) {
 }
 
 /**
- * Fingerprints the workspace state that a Stop-time `tsc` run depends on: the HEAD commit plus
- * every changed file's size and mtime and every deleted path. Unchanged files match HEAD, so
- * this changes whenever any input to the typecheck could have changed.
+ * Fingerprints the workspace state that Stop-time `tsc` and ESLint runs depend on: the HEAD commit
+ * plus every changed file's size and mtime and every deleted path. Unchanged files match HEAD, so
+ * this changes whenever any tracked input to either tool (sources, configs, lockfile) could have changed.
  * @param {string} absRoot
  * @param {string[]} changedFiles
  * @param {string[]} deletedFiles
@@ -126,7 +127,7 @@ export function computeWorkspaceFingerprint(absRoot, changedFiles, deletedFiles 
  * @param {string} cacheDir
  * @param {string} absRoot
  */
-function tscCacheFile(cacheDir, absRoot) {
+function stopCacheFile(cacheDir, absRoot) {
   const rootKey = crypto.createHash("sha256").update(absRoot.toLowerCase()).digest("hex").slice(0, 24);
   return path.join(cacheDir, `${rootKey}.json`);
 }
@@ -135,10 +136,10 @@ function tscCacheFile(cacheDir, absRoot) {
  * @param {string} cacheFile
  * @returns {Record<string, { fingerprint: string, ok: boolean, issue?: string }>}
  */
-function readTscCache(cacheFile) {
+function readStopCache(cacheFile) {
   try {
     const parsed = JSON.parse(fs.readFileSync(cacheFile, "utf8"));
-    return parsed?.version === TSC_CACHE_VERSION && parsed.targets && typeof parsed.targets === "object"
+    return parsed?.version === STOP_CACHE_VERSION && parsed.targets && typeof parsed.targets === "object"
       ? parsed.targets
       : {};
   } catch {
@@ -150,10 +151,10 @@ function readTscCache(cacheFile) {
  * @param {string} cacheFile
  * @param {Record<string, { fingerprint: string, ok: boolean, issue?: string }>} targets
  */
-function writeTscCache(cacheFile, targets) {
+function writeStopCache(cacheFile, targets) {
   try {
     fs.mkdirSync(path.dirname(cacheFile), { recursive: true });
-    fs.writeFileSync(cacheFile, JSON.stringify({ version: TSC_CACHE_VERSION, targets }), "utf8");
+    fs.writeFileSync(cacheFile, JSON.stringify({ version: STOP_CACHE_VERSION, targets }), "utf8");
   } catch {
     // A cache write failure only costs a re-run next time.
   }
@@ -172,14 +173,23 @@ function capLines(raw) {
 /**
  * Evaluates stop-time verification across changed files in `projectRoot`.
  * @param {string} projectRoot
- * Pass `tscCacheDir` to reuse the previous `tsc` result when the workspace fingerprint is unchanged
- * (the CLI does this; direct callers always run `tsc` unless they opt in).
- * @param {{ env?: NodeJS.ProcessEnv, changedFiles?: string[], deletedFiles?: string[], timeoutMs?: number, tscCacheDir?: string }} [options]
- * @returns {{ blocked: boolean, issues: string[], checkedFiles: number, skipped: boolean, typecheckRuns: number, typecheckCacheHits: number }}
+ * Pass `cacheDir` to reuse the previous `tsc` and ESLint results when the workspace fingerprint is
+ * unchanged (the CLI does this; direct callers always run both tools unless they opt in).
+ * @param {{ env?: NodeJS.ProcessEnv, changedFiles?: string[], deletedFiles?: string[], timeoutMs?: number, cacheDir?: string }} [options]
+ * @returns {{ blocked: boolean, issues: string[], checkedFiles: number, skipped: boolean, typecheckRuns: number, typecheckCacheHits: number, lintRuns: number, lintCacheHits: number }}
  */
 export function evaluateStopVerification(projectRoot, options = {}) {
   const env = options.env ?? process.env;
-  const skippedResult = { blocked: false, issues: [], checkedFiles: 0, skipped: true, typecheckRuns: 0, typecheckCacheHits: 0 };
+  const skippedResult = {
+    blocked: false,
+    issues: [],
+    checkedFiles: 0,
+    skipped: true,
+    typecheckRuns: 0,
+    typecheckCacheHits: 0,
+    lintRuns: 0,
+    lintCacheHits: 0,
+  };
   if (env.GUARDRAIL_SKIP_STOP === "1") {
     return skippedResult;
   }
@@ -257,73 +267,92 @@ export function evaluateStopVerification(projectRoot, options = {}) {
   }
 
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const useTscCache = Boolean(options.tscCacheDir) && env.GUARDRAIL_NO_TSC_CACHE !== "1" && tscTargets.size > 0;
-  const cacheFile = useTscCache ? tscCacheFile(options.tscCacheDir, absRoot) : null;
-  const cachedTargets = cacheFile ? readTscCache(cacheFile) : {};
-  const workspaceFingerprint = useTscCache
+  const useCache =
+    Boolean(options.cacheDir) &&
+    env.GUARDRAIL_NO_STOP_CACHE !== "1" &&
+    (tscTargets.size > 0 || eslintBatches.size > 0);
+  const cacheFile = useCache ? stopCacheFile(options.cacheDir, absRoot) : null;
+  const cachedEntries = cacheFile ? readStopCache(cacheFile) : {};
+  const workspaceFingerprint = useCache
     ? computeWorkspaceFingerprint(absRoot, changedFiles, workspace.deletedFiles ?? [])
     : "";
-  let typecheckRuns = 0;
-  let typecheckCacheHits = 0;
+  const counts = { tsc: { runs: 0, hits: 0 }, eslint: { runs: 0, hits: 0 } };
   let cacheDirty = false;
 
-  for (const [key, inv] of tscTargets) {
-    const fingerprint = useTscCache
-      ? crypto
-          .createHash("sha256")
-          .update(JSON.stringify([workspaceFingerprint, inv.command, inv.args, inv.cwd]))
-          .digest("hex")
+  /**
+   * Runs `check` unless the cache holds its result for this workspace state and invocation.
+   * `check` returns `{ issue?: string }` when conclusive, or `null` when inconclusive (timeout,
+   * spawn failure, tool crash), which neither blocks nor gets cached.
+   * @param {"tsc" | "eslint"} tool
+   * @param {string} key
+   * @param {unknown} invocation
+   * @param {() => { issue?: string } | null} check
+   */
+  const runCached = (tool, key, invocation, check) => {
+    const entryKey = `${tool}:${key}`;
+    const fingerprint = useCache
+      ? crypto.createHash("sha256").update(JSON.stringify([workspaceFingerprint, invocation])).digest("hex")
       : "";
-    const cached = cachedTargets[key];
-    if (useTscCache && cached?.fingerprint === fingerprint) {
-      typecheckCacheHits += 1;
+    const cached = cachedEntries[entryKey];
+    if (useCache && cached?.fingerprint === fingerprint) {
+      counts[tool].hits += 1;
       if (!cached.ok && cached.issue) issues.push(cached.issue);
-      continue;
+      return;
     }
 
-    typecheckRuns += 1;
-    const run = spawnSync(inv.command, inv.args, {
-      cwd: inv.cwd,
-      encoding: "utf8",
-      shell: inv.shell,
-      timeout: timeoutMs,
-      env,
-    });
-    // Timeouts and spawn failures are inconclusive: neither block nor cache them.
-    if (run.error) continue;
-    let issue;
-    if (run.status !== 0) {
-      const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
-      const relTarget =
-        path.relative(absRoot, inv.tsconfigPath ?? inv.cwd).replace(/\\/g, "/") || ".";
-      issue = `[tsc] Project typecheck failed for \`${relTarget}\`:\n${capLines(combined || `tsc exited with code ${run.status}.`)}`;
-      issues.push(issue);
-    }
-    if (useTscCache) {
-      cachedTargets[key] = { fingerprint, ok: !issue, ...(issue ? { issue } : {}) };
+    counts[tool].runs += 1;
+    const result = check();
+    if (!result) return;
+    if (result.issue) issues.push(result.issue);
+    if (useCache) {
+      cachedEntries[entryKey] = { fingerprint, ok: !result.issue, ...(result.issue ? { issue: result.issue } : {}) };
       cacheDirty = true;
     }
-  }
-  if (cacheFile && cacheDirty) {
-    writeTscCache(cacheFile, cachedTargets);
+  };
+
+  for (const [key, inv] of tscTargets) {
+    runCached("tsc", key, [inv.command, inv.args, inv.cwd], () => {
+      const run = spawnSync(inv.command, inv.args, {
+        cwd: inv.cwd,
+        encoding: "utf8",
+        shell: inv.shell,
+        timeout: timeoutMs,
+        env,
+      });
+      if (run.error) return null;
+      if (run.status === 0) return {};
+      const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
+      const relTarget = path.relative(absRoot, inv.tsconfigPath ?? inv.cwd).replace(/\\/g, "/") || ".";
+      return {
+        issue: `[tsc] Project typecheck failed for \`${relTarget}\`:\n${capLines(combined || `tsc exited with code ${run.status}.`)}`,
+      };
+    });
   }
 
   for (const batch of eslintBatches.values()) {
-    const run = spawnSync(batch.command, [...batch.baseArgs, ...batch.files], {
-      cwd: batch.cwd,
-      encoding: "utf8",
-      shell: batch.shell,
-      timeout: timeoutMs,
-      env,
-    });
-    if (run.error) continue;
-    if (run.status === 1) {
+    const files = [...batch.files].sort();
+    runCached("eslint", batch.cwd, [batch.command, batch.baseArgs, batch.cwd, files], () => {
+      const run = spawnSync(batch.command, [...batch.baseArgs, ...batch.files], {
+        cwd: batch.cwd,
+        encoding: "utf8",
+        shell: batch.shell,
+        timeout: timeoutMs,
+        env,
+      });
+      if (run.error) return null;
+      if (run.status === 0) return {};
+      // ESLint exits 2 on config errors and crashes: inconclusive, like a spawn failure.
+      if (run.status !== 1) return null;
       const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
       const relCwd = path.relative(absRoot, batch.cwd).replace(/\\/g, "/") || ".";
-      issues.push(
-        `[eslint] Lint errors remain in modified files under \`${relCwd}\`:\n${capLines(combined || "ESLint reported lint errors.")}`,
-      );
-    }
+      return {
+        issue: `[eslint] Lint errors remain in modified files under \`${relCwd}\`:\n${capLines(combined || "ESLint reported lint errors.")}`,
+      };
+    });
+  }
+
+  if (cacheFile && cacheDirty) {
+    writeStopCache(cacheFile, cachedEntries);
   }
 
   return {
@@ -331,8 +360,10 @@ export function evaluateStopVerification(projectRoot, options = {}) {
     issues,
     checkedFiles,
     skipped: false,
-    typecheckRuns,
-    typecheckCacheHits,
+    typecheckRuns: counts.tsc.runs,
+    typecheckCacheHits: counts.tsc.hits,
+    lintRuns: counts.eslint.runs,
+    lintCacheHits: counts.eslint.hits,
   };
 }
 
@@ -375,7 +406,7 @@ async function main() {
   }
 
   const projectRoot = process.env.CLAUDE_PROJECT_DIR || payload?.cwd || process.cwd();
-  const result = evaluateStopVerification(projectRoot, { tscCacheDir: DEFAULT_TSC_CACHE_DIR });
+  const result = evaluateStopVerification(projectRoot, { cacheDir: DEFAULT_STOP_CACHE_DIR });
 
   if (result.blocked) {
     process.stderr.write(
