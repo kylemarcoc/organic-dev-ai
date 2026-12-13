@@ -376,6 +376,88 @@ test("post-edit-guard enforces React Hook Form Tier 1 blocks and Tier 2 warnings
   assert.equal(nonRhfRes.warnings.length, 0);
 });
 
+test("post-edit-guard enforces Zod v4 Tier 1 blocks and Tier 2 warnings accurately", () => {
+  // Tier 1: z.any() and z.coerce.boolean() (supports "zod" and "zod/v4" imports)
+  const badZodBlocking = [
+    'import { z } from "zod/v4";',
+    "export const payloadSchema = z.object({",
+    "  raw: z.any(),",
+    "  enabled: z.coerce.boolean(),",
+    "});",
+  ].join("\n");
+  const blockRes = evaluatePostEdit("src/features/auth/api/auth.schemas.ts", badZodBlocking);
+  assert.deepEqual(
+    blockRes.blocking.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-zod-any", line: 3 },
+      { ruleId: "no-zod-coerce-boolean", line: 4 },
+    ],
+  );
+  assert.equal(blockRes.warnings.length, 0);
+
+  // Tier 2: deprecated Zod v3 APIs and passthrough/loose objects
+  const badZodWarnings = [
+    'import { z } from "zod";',
+    "const baseSchema = z.object({ id: z.string().uuid() });",
+    "const roleSchema = z.nativeEnum(Role);",
+    "const userSchema = z.object({ email: z.string().email() }).passthrough();",
+    "const extended = baseSchema.merge(userSchema);",
+    "const mergedInline = baseSchema.merge(z.object({ active: z.boolean() }));",
+    "const loose = z.looseObject({ name: z.string() });",
+  ].join("\n");
+  const warnRes = evaluatePostEdit("src/features/users/api/users.schemas.ts", badZodWarnings);
+  assert.equal(warnRes.blocking.length, 0);
+  assert.deepEqual(
+    warnRes.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-zod-v3-deprecated-api", line: 2 },
+      { ruleId: "no-zod-v3-deprecated-api", line: 3 },
+      { ruleId: "no-zod-v3-deprecated-api", line: 4 },
+      { ruleId: "no-zod-passthrough", line: 4 },
+      { ruleId: "no-zod-v3-deprecated-api", line: 5 },
+      { ruleId: "no-zod-v3-deprecated-api", line: 6 },
+      { ruleId: "no-zod-passthrough", line: 7 },
+    ],
+  );
+
+  // Valid Zod v4 usage emits zero blocks and zero warnings
+  const validZod = [
+    'import { z } from "zod";',
+    "export const baseSchema = z.strictObject({",
+    "  id: z.uuid(),",
+    "  email: z.email(),",
+    "  website: z.url(),",
+    "  createdAt: z.iso.datetime(),",
+    "  debug: z.stringbool(),",
+    "  role: z.enum(Role),",
+    "  metadata: z.unknown(),",
+    "});",
+    "export const fullSchema = baseSchema.extend({ name: z.string().min(1) });",
+    "const unrelated = map.merge(a, b);",
+  ].join("\n");
+  const validRes = evaluatePostEdit("src/features/users/api/users.schemas.ts", validZod);
+  assert.equal(validRes.blocking.length, 0);
+  assert.equal(validRes.warnings.length, 0);
+
+  // Escape hatch works and non-Zod files stay unaffected
+  const ignoredZod = [
+    'import { z } from "zod";',
+    "// guardrail-ignore no-zod-passthrough: webhook payload preserves vendor extension fields",
+    "export const webhookSchema = z.looseObject({ type: z.string() });",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/webhook.schemas.ts", ignoredZod).warnings.length, 0);
+
+  const nonZodFile = [
+    'import { zodToJsonSchema } from "zod-to-json-schema";',
+    "const x = z.any();",
+    "const b = z.coerce.boolean();",
+    "const p = obj.passthrough();",
+  ].join("\n");
+  const nonZodRes = evaluatePostEdit("src/helper.ts", nonZodFile);
+  assert.equal(nonZodRes.blocking.length, 0);
+  assert.equal(nonZodRes.warnings.length, 0);
+});
+
 test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
   const tsWithWarnings = [
     "export function parse(input: any) {",
@@ -862,9 +944,10 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 9);
+  assert.ok(result.checkedRules.length >= 10);
   assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/react-hook-form.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/zod.md"));
   assert.ok(result.checkedSkills.length >= 2);
   assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));
   assert.ok(result.checkedSkills.includes(".claude/skills/add-feature/SKILL.md"));

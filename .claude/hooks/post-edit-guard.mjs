@@ -467,6 +467,7 @@ export function evaluatePostEdit(filePath, content) {
   const usesTanStackQuery = isJsTs && /@tanstack\/(?:react-)?query\b/.test(content);
   const usesReactHookForm = isJsTs && /["']react-hook-form["']/.test(content);
   const usesRhfFieldArray = usesReactHookForm && /\buseFieldArray\b/.test(content);
+  const usesZod = isJsTs && /["']zod(?:\/[^"']*)?["']/.test(content);
   const featureLayer = isJsTs && !isTestFile ? detectFeatureLayer(normalized) : null;
 
   if (!isJsTs && !isHtml && !isCss && !isEnvTemplate) {
@@ -622,6 +623,30 @@ export function evaluatePostEdit(filePath, content) {
           "Use React Hook Form's generated `key={field.id}` on each rendered field-array item.",
         );
       }
+    }
+
+    // 4e. no-zod-any
+    if (usesZod && /\bz\.any\s*\(/.test(codeLine)) {
+      record(
+        "block",
+        "no-zod-any",
+        "zod.md",
+        i,
+        "`z.any()` disables runtime boundary validation.",
+        "Use `z.unknown()` with explicit narrowing or define a concrete Zod schema.",
+      );
+    }
+
+    // 4f. no-zod-coerce-boolean
+    if (usesZod && /\bz\.coerce\.boolean\s*\(/.test(codeLine)) {
+      record(
+        "block",
+        "no-zod-coerce-boolean",
+        "zod.md",
+        i,
+        '`z.coerce.boolean()` coerces non-empty strings like `"false"` and `"0"` to `true`.',
+        "Use Zod v4 `z.stringbool()` for string/env flags or explicit boolean parsing.",
+      );
     }
 
     // 5. no-unsafe-dom-sink
@@ -827,6 +852,40 @@ export function evaluatePostEdit(filePath, content) {
         i,
         "Inline validation rules on `register(...)` are ignored by React Hook Form when a schema `resolver` is configured.",
         "Define validation constraints in the Zod schema passed to `zodResolver(...)`; keep only non-validation options like `valueAsNumber` or `disabled` in `register()`.",
+      );
+    }
+
+    // 12e. no-zod-v3-deprecated-api
+    if (
+      usesZod &&
+      (/\bz\.nativeEnum\s*\(/.test(codeLine) ||
+        /\bz\.string\s*\(\s*\)\s*\.(?:email|url|uuid|cuid|cuid2|ulid|datetime|ip|cidr)\s*\(/.test(
+          codeLine,
+        ) ||
+        /\.merge\s*\(\s*(?:z\.object\s*\(|[A-Za-z_$][\w$]*Schema\b)/.test(codeLine))
+    ) {
+      record(
+        "warn",
+        "no-zod-v3-deprecated-api",
+        "zod.md",
+        i,
+        "Deprecated Zod v3 API detected (`z.nativeEnum`, chained `z.string().email()/url()/uuid()/datetime()`, or `.merge()`).",
+        "Use Zod v4 equivalents: `z.enum(...)`, top-level `z.email()`/`z.url()`/`z.uuid()`/`z.iso.datetime()`, and `.extend(...)`.",
+      );
+    }
+
+    // 12f. no-zod-passthrough
+    if (
+      usesZod &&
+      (/\bz\.looseObject\s*\(/.test(codeLine) || /\.passthrough\s*\(\s*\)/.test(codeLine))
+    ) {
+      record(
+        "warn",
+        "no-zod-passthrough",
+        "zod.md",
+        i,
+        "Passthrough / loose object schema forwards unvalidated unknown keys through the boundary.",
+        "Prefer default stripped `z.object(...)` or `z.strictObject(...)`, or document intentional passthrough with `guardrail-ignore`.",
       );
     }
 
