@@ -28,7 +28,12 @@ paths:
 - Wrap `localStorage`/`sessionStorage` reads and writes in `try/catch` (for private-browsing/quota errors) and version stored payloads with schema validation.
 - Deduplicate concurrent 401 token refreshes with a single in-flight promise so parallel requests do not trigger refresh stampedes or logout loops.
 
-## Global Errors & Production Logging
-- Wire top-level `error` / `unhandledrejection` reporting (or error-tracking SDK) in app bootstrap so uncaught async failures are observable.
+## Browser APIs, Uploads & Tab Lifecycle
+- Validate user file uploads client-side for size and MIME type as a UX guard (always re-validate server-side), revoke `URL.createObjectURL(...)` handles when done, and avoid `FileReader.readAsDataURL` for large binaries.
+- Avoid background polling when tabs are hidden (`refetchIntervalInBackground: false` in TanStack Query), clean up `Worker`/`BroadcastChannel`/`WebSocket` handles on unmount, and surface offline/network degradation clearly.
+
+## Global Errors, Telemetry & Production Logging
+- Wire top-level `error` / `unhandledrejection` reporting (or error-tracking SDK) in app bootstrap so uncaught async failures are observable, and report production Core Web Vitals (`web-vitals`) where supported.
 - Do not leave stray `console.log(...)` statements in production `src/` modules; use a structured logger or reserve `console.warn` / `console.error` for genuine runtime diagnostics.
-- Redact tokens, credentials, and PII before logging or sending error telemetry.
+- Redact tokens, credentials, PII, raw form payloads, and sensitive URL query params (`?token=`, `?code=`, `?email=`) before logging or sending error/analytics telemetry.
+- Keep analytics fire-and-forget (never `await` telemetry before navigation or form submission) and degrade silently when ad-blockers block third-party scripts.

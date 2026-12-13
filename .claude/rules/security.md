@@ -14,7 +14,7 @@ paths:
 
 ## Secrets & Environment Variables
 - Never hardcode API keys, tokens, passwords, or private endpoints in source code, tests, or fixtures.
-- Every `VITE_*` environment variable is bundled into public client JavaScript—never store secrets in `VITE_*` variables or name client env vars with secret patterns (`VITE_*SECRET*`, `VITE_*PRIVATE*`, `VITE_*PASSWORD*`).
+- Every `VITE_*` environment variable is bundled into public client JavaScript—never store secrets in `VITE_*` variables, name client env vars with secret patterns (`VITE_*SECRET*`, `VITE_*PRIVATE*`, `VITE_*PASSWORD*`), broaden `vite.config.*` `envPrefix` to `""`, or inline server `process.env.*` secrets via Vite `define`.
 - Keep real `.env` files untracked and document required keys in `.env.example` using safe placeholder values.
 
 ## XSS & Unsafe DOM Sinks
@@ -24,8 +24,8 @@ paths:
 ## Safe URLs, Links & Messaging
 - Validate any user- or API-supplied URL before assigning it to `href`, `src`, or `window.location`. Allow only safe protocols (`https:`, `http:`, `mailto:`) and explicitly reject `javascript:` and `data:` (especially `data:text/html`) schemes.
 - Validate internal redirect targets as relative paths starting with a single `/` (reject protocol-relative `//evil.com`).
-- Add `rel="noopener noreferrer"` on external links using `target="_blank"`.
-- Always verify `event.origin` and validate payload shape before handling `window.postMessage` events.
+- Add `rel="noopener noreferrer"` on external links using `target="_blank"`, and pass `"noopener,noreferrer"` as the third argument to `window.open(url, "_blank", ...)`.
+- Always verify `event.origin` and validate payload shape before handling `window.postMessage` events, and pass an explicit `targetOrigin` (never `"*"`) when sending messages.
 
 ## Auth, Storage, CSP & Dependencies
 - Do not store auth tokens, JWTs, credentials, or PII in `localStorage` or `sessionStorage`; prefer `HttpOnly`, `SameSite`, `Secure` cookies (or short-lived in-memory tokens when cookie auth is unavailable).

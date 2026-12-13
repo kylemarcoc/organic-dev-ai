@@ -15,13 +15,13 @@ paths:
 - Treat TypeScript `strict: true` as the baseline; do not weaken `tsconfig` compiler options to silence errors.
 - Keep code compatible with `erasableSyntaxOnly: true` (avoid TypeScript `enum`, `namespace`, and constructor parameter properties; prefer `as const` objects and string literal unions).
 - Avoid `any`. Use `unknown` and narrow with type guards, discriminated unions, or schema validation.
-- Avoid non-null assertions (`!`), `@ts-ignore`, and unsafe `as` casts. If an escape hatch is unavoidable, use `@ts-expect-error` or a brief comment explaining the invariant.
+- Avoid non-null assertions (`!`), `@ts-ignore`, `@ts-nocheck`, and unsafe `as` casts. If an escape hatch is unavoidable, use `@ts-expect-error` with an explanation of the invariant.
 - Use `import type` for type-only imports so runtime bundles stay clean.
 
 ## Runtime Boundaries
 - TypeScript types disappear at runtime. Validate all untrusted inputs—API responses, URL params, `JSON.parse`, `localStorage`, and environment variables—at the boundary before trusting their shape.
 - Model multi-state flows (loading/error/ready, result types) with discriminated unions rather than bags of optional booleans.
-- Format dates, times, and numbers with explicit `Intl.DateTimeFormat` / `Intl.NumberFormat` options; avoid `new Date("YYYY-MM-DD")` local-vs-UTC off-by-one bugs and compute currency in integer minor units rather than floating-point numbers.
+- Format dates, times, numbers, and plurals with explicit `Intl.DateTimeFormat`, `Intl.NumberFormat`, and `Intl.PluralRules` / ICU messages; avoid `new Date("YYYY-MM-DD")` and `toISOString().slice(0, 10)` local-vs-UTC off-by-one bugs, compute currency in integer minor units, and avoid concatenating translated UI string fragments.
 
 ## Immutability & Module Hygiene
 - Default to `const` and pure transformations; never mutate function parameters or shared state in place.
