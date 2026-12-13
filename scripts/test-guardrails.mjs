@@ -2576,6 +2576,22 @@ test("pre-tool-guard closes destructive git gaps: lease pushes, remote deletes, 
     "git branch -d -f old",
     "git branch --delete --force old",
     "git branch -df old",
+    "git branch -f topic HEAD~1",
+    "git branch --force topic HEAD~1",
+    "git branch -M main",
+    "git branch -C old main",
+    "git checkout -B feature/new origin/main",
+    "git switch -C main origin/main",
+    "git switch --force-create main",
+    "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{1}",
+    "git gc --prune=now",
+    "git gc --aggressive --prune=all",
+    "git prune",
+    "git prune --expire=now",
+    "git update-ref -d refs/heads/main",
+    "git filter-branch --tree-filter 'rm -f x' HEAD",
+    "git filter-repo --path secret.txt --invert-paths",
     "git restore --staged --worktree src/App.tsx",
     "git restore -SW src/App.tsx",
     "git restore -W src/App.tsx",
@@ -2592,7 +2608,6 @@ test("pre-tool-guard closes destructive git gaps: lease pushes, remote deletes, 
     "git push --tags",
     "git checkout main",
     "git checkout -b feature/new",
-    "git checkout -B feature/new origin/main",
     "git switch main",
     "git switch -c feature/new",
     "git stash",
@@ -2602,7 +2617,14 @@ test("pre-tool-guard closes destructive git gaps: lease pushes, remote deletes, 
     "git stash show -p stash@{0}",
     "git branch -d merged",
     "git branch --delete merged",
-    "git branch -f topic HEAD~1",
+    "git branch -m old-name new-name",
+    "git branch -vv",
+    "git reflog",
+    "git reflog show main",
+    "git gc",
+    "git prune --dry-run",
+    "git remote prune origin",
+    "git worktree prune",
     "git restore --staged src/App.tsx",
     "git restore -S src/App.tsx",
     "git restore --staged --source=HEAD~1 src/App.tsx",
@@ -3236,4 +3258,185 @@ test("session-context emits a compact workspace snapshot on SessionStart and res
   const parsed = JSON.parse(cli.stdout.trim());
   assert.equal(parsed.hookSpecificOutput.hookEventName, "SessionStart");
   assert.match(parsed.hookSpecificOutput.additionalContext, /demo-react-app/);
+});
+
+test("pre-tool-guard follows variables, Start-Process, find, inline interpreter code, script files, and package scripts", (t) => {
+  const dir = makeTempDir(t, "organic-pre-indirect-");
+  const write = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content, "utf8");
+  };
+  write("scripts/reset.sh", "#!/usr/bin/env bash\nset -e\n# git status is fine\ngit reset --hard\n");
+  write("scripts/ok.sh", "#!/usr/bin/env bash\n# git reset --hard (comment only)\nnpm test\n");
+  write("scripts/clean.ps1", "<# git reset --hard in a block comment #>\nRemove-Item -Recurse -Force .git\n");
+  write("scripts/build.ps1", "Write-Host 'building'\nnpm run build\n");
+  write("scripts/nuke.mjs", 'import { execSync } from "node:child_process";\nexecSync("git push --force origin main");\n');
+  write("scripts/argv.py", 'import subprocess\nsubprocess.run(["git", "clean", "-fdx"], check=True)\n');
+  write("scripts/wipe.mjs", 'import fs from "node:fs";\nfs.rmSync("src", { recursive: true, force: true });\n');
+  // Ordinary scripts: data, comments, and strings that mention destructive commands are not executed commands
+  write(
+    "scripts/fixtures.mjs",
+    [
+      'import { spawnSync } from "node:child_process";',
+      'import fs from "node:fs";',
+      "// execSync(\"git reset --hard\") is what we guard against",
+      'const payload = { command: "git reset --hard" };',
+      "const doc = 'execSync(\"git push --force\")';",
+      'fs.writeFileSync("tmp/package-lock.json", "{}");',
+      'require("dotenv").config({ path: ".env.local" });',
+      'spawnSync(process.execPath, ["--check", "x.mjs"], { input: JSON.stringify({ command: "rm -rf /" }) });',
+    ].join("\n"),
+  );
+  write("deploy", "#!/bin/sh\ngit push --force\n");
+  write(
+    "package.json",
+    JSON.stringify({
+      scripts: {
+        test: "node --test scripts/fixtures.mjs",
+        build: "tsc -b && vite build",
+        reset: "git reset --hard",
+        prereset2: "git clean -fdx",
+        reset2: "echo hi",
+        chain: "npm run build && npm run reset",
+      },
+    }),
+  );
+
+  const run = (tool_name, command) => evaluatePreTool({ tool_name, tool_input: { command }, cwd: dir });
+  const bash = (command) => ["Bash", command];
+  const pwsh = (command) => ["PowerShell", command];
+
+  const blockedCases = [
+    // Commands built from variables, unresolved command words, quote-split words, line continuations
+    bash('cmd="git reset --hard"; $cmd'),
+    bash("c='git push --force'\neval \"$c\""),
+    bash("g=git; $g reset --hard"),
+    bash("mode=--hard; git reset $mode"),
+    bash('export TARGET=src; rm -rf "$TARGET"'),
+    bash("$GIT reset --hard"),
+    bash("${tool} push --force"),
+    bash("$(echo git) reset --hard"),
+    bash("`which git` stash clear"),
+    bash('g""it reset --hard'),
+    bash("git reset '--hard'"),
+    bash("gi\\t reset --hard"),
+    bash("git reset \\\n  --hard"),
+    bash('set -- git reset --hard; "$@"'),
+    pwsh('$c = "git reset --hard"; iex $c'),
+    pwsh("$g = 'git'; & $g push --force"),
+    pwsh("git reset `\n  --hard"),
+    pwsh("g`it reset --hard"),
+    pwsh("$x = git reset --hard"),
+    // Start-Process / [Process]::Start / cmd start
+    pwsh("Start-Process git -ArgumentList 'reset','--hard'"),
+    pwsh('Start-Process -FilePath "git" -ArgumentList "push --force" -NoNewWindow -Wait'),
+    pwsh("saps git 'reset --hard'"),
+    pwsh("Start-Process -FilePath git -ArgumentList @('push','--force')"),
+    pwsh("Start-Process powershell -ArgumentList '-Command', 'Remove-Item -Recurse -Force .git'"),
+    pwsh('[System.Diagnostics.Process]::Start("git", "reset --hard")'),
+    bash('cmd /c start "" git reset --hard'),
+    // find -exec / -delete
+    bash("find . -name '*.ts' -exec git checkout -- {} \\;"),
+    bash("find . -exec rm -rf {} +"),
+    bash("find src -type f -delete"),
+    bash("find . -delete"),
+    // Inline interpreter code
+    bash(`node -e "require('child_process').execSync('git reset --hard')"`),
+    bash(`node -e "require('child_process').spawnSync('git', ['push', '--force'])"`),
+    bash(`node -e "console.log(require('fs').readFileSync('.env', 'utf8'))"`),
+    bash(`node -p "require('fs').readFileSync('.env.local', 'utf8')"`),
+    bash(`node -e "require('fs').writeFileSync('package-lock.json', '{}')"`),
+    bash(`node -e "require('fs').rmSync('.git', { recursive: true })"`),
+    bash(`python3 -c "import os; os.system('git clean -fdx')"`),
+    bash(`python -c "import subprocess; subprocess.run(['rm', '-rf', '/'])"`),
+    bash(`python -c "print(open('.env').read())"`),
+    bash(`python -c "import shutil; shutil.rmtree('src')"`),
+    bash("perl -e 'system(\"git reset --hard\")'"),
+    bash("perl -e 'print `cat .env`'"),
+    bash(`ruby -e 'system("git push --force")'`),
+    bash(`deno eval "Deno.readTextFileSync('.env')"`),
+    bash("bun -e \"await Bun.$`git reset --hard`\""),
+    pwsh(`node -e "require('child_process').execSync('git stash clear')"`),
+    // Script files on disk
+    bash("bash scripts/reset.sh"),
+    bash("sh ./scripts/reset.sh"),
+    bash("./scripts/reset.sh"),
+    bash("source scripts/reset.sh"),
+    bash("./deploy"),
+    bash("sudo bash -x scripts/reset.sh"),
+    bash("node scripts/nuke.mjs"),
+    bash("node --import tsx scripts/nuke.mjs"),
+    bash("python3 scripts/argv.py"),
+    bash("node scripts/wipe.mjs"),
+    pwsh("pwsh -File ./scripts/clean.ps1"),
+    pwsh("& .\\scripts\\clean.ps1"),
+    pwsh(". ./scripts/clean.ps1"),
+    bash("cd scripts && bash reset.sh"),
+    // Scripts written and run in the same command
+    bash("cat > /tmp/x.sh <<'EOF'\ngit reset --hard\nEOF\nbash /tmp/x.sh"),
+    bash("echo 'git push --force' > run.sh && sh run.sh"),
+    bash("cat > /tmp/x.mjs <<'EOF'\nimport { execSync } from 'node:child_process';\nexecSync('git clean -fdx');\nEOF\nnode /tmp/x.mjs"),
+    // package.json scripts (including pre/post hooks and chained runs)
+    bash("npm run reset"),
+    bash("npm run reset2"),
+    bash("pnpm reset"),
+    bash("yarn run reset"),
+    bash("bun run reset"),
+    bash("npm run chain"),
+    pwsh("npm run reset"),
+  ];
+  const notBlocked = blockedCases.filter(([tool_name, command]) => !run(tool_name, command).blocked);
+  assert.deepEqual(notBlocked, [], "Expected these commands to be blocked");
+
+  const allowedCases = [
+    bash('msg="git reset --hard is blocked"; git commit -m "$msg"'),
+    bash("x=1; echo $x"),
+    bash("$EDITOR notes.md"),
+    bash('"$@"'),
+    bash("git commit -m 'fix -n flag handling'"),
+    bash("git log --format='%H %s'"),
+    pwsh("$files = Get-ChildItem; $files | ForEach-Object { $_.Name }"),
+    pwsh("$token = $env:GITHUB_TOKEN"),
+    pwsh("Start-Process npm -ArgumentList 'run','dev'"),
+    pwsh('[System.Diagnostics.Process]::Start("notepad.exe")'),
+    bash("find . -name node_modules -prune -o -name '*.ts' -print"),
+    bash("find . -name '*.log' -delete"),
+    bash("find dist -delete"),
+    bash("find . -name node_modules -type d -exec rm -rf {} +"),
+    bash("find src -name '*.ts' -exec grep -l useEffect {} +"),
+    bash('node -e "console.log(process.version)"'),
+    bash(`node -e "console.log('rm -rf / is blocked')"`),
+    bash(`node -e "console.log(require('fs').readFileSync('.env.example', 'utf8'))"`),
+    bash(`node -p "JSON.parse(require('fs').readFileSync('package-lock.json', 'utf8')).lockfileVersion"`),
+    bash(`python3 -c "import sys; print(sys.version)"`),
+    bash("python -m http.server"),
+    bash("perl -ne 'print if /x/' file.txt"),
+    bash("bash scripts/ok.sh"),
+    bash("bash scripts/missing.sh"),
+    bash("node scripts/fixtures.mjs"),
+    bash("node --test"),
+    bash("npm test"),
+    bash("npm run build"),
+    bash("npm run missing-script"),
+    bash("npm install"),
+    pwsh("pwsh -File ./scripts/build.ps1"),
+    // Scripts that are only written, not run, are data
+    bash("cat > notes.md <<'EOF'\ngit reset --hard\nEOF"),
+    bash("cat > /tmp/later.sh <<'EOF'\ngit reset --hard\nEOF"),
+    bash("echo 'git push --force' > notes.txt"),
+  ];
+  const notAllowed = allowedCases
+    .map(([tool_name, command]) => [tool_name, command, run(tool_name, command).reasons])
+    .filter(([, , reasons]) => reasons.length > 0);
+  assert.deepEqual(notAllowed, [], "Expected these commands to be allowed");
+
+  // A script that runs itself does not loop forever
+  write("scripts/self.sh", "bash scripts/self.sh\n");
+  assert.equal(run("Bash", "bash scripts/self.sh").blocked, false);
+
+  // This repository's own verification commands stay allowed from the repo root
+  for (const command of ["npm test", "npm run check", "npm run validate"]) {
+    const result = evaluatePreTool({ tool_name: "Bash", tool_input: { command }, cwd: REPO_ROOT });
+    assert.equal(result.blocked, false, `Expected ${command} to be allowed in this repo (${result.reasons.join(" ")})`);
+  }
 });

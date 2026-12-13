@@ -52,7 +52,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | Hook Script | Event | Enforces |
 | --- | --- | --- |
 | `.claude/hooks/session-context.mjs` | `SessionStart` | Injects a workspace snapshot (package manager, scripts, stack versions, tsconfig, layout) |
-| `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Blocks destructive git, real `.env` access, lockfile hand-edits, unapproved publishes, and catastrophic deletes in `Bash`/`PowerShell`, including wrapped/nested commands |
+| `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Blocks destructive git, real `.env` access, lockfile hand-edits, unapproved publishes, and catastrophic deletes in `Bash`/`PowerShell`, including wrapped, nested, variable-built, and scripted commands |
 | `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered static checks (`.claude/hooks/checks/`): blocks Tier 1 violations (XSS sinks, secrets, removed/legacy APIs, layer violations), warns on Tier 2 |
 | `.claude/hooks/post-edit-typecheck-lint.mjs` | `PostToolUse` | Blocks on ESLint errors and edited-file `tsc` errors; cross-file TS errors warn |
 | `.claude/hooks/stop-verify.mjs` | `Stop` | Final gate: blocks on Tier 1 violations, ESLint errors, or project-wide `tsc` errors in changed files |

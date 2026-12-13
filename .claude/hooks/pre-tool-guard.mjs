@@ -6,10 +6,15 @@
  * - Shell checks apply to both the `Bash` and `PowerShell` tools, after unwrapping prefixes (`sudo`, `env`, `nohup`,
  *   `xargs`, full paths), nested interpreters (`bash -c`, `pwsh -Command`/`-EncodedCommand`, `cmd /c`, `eval`, `iex`),
  *   and command substitutions (`$(...)`, backticks, `<(...)`, PowerShell script blocks); over-nested commands fail closed
+ * - Indirect execution: simple variables (`c="git reset --hard"; $c`), unresolved command words (`$x reset --hard`),
+ *   quote-split words (`g""it`), line continuations, `Start-Process`/`[Process]::Start`, `find -exec`/`-delete`,
+ *   inline interpreter code (`node -e`, `python -c`, `perl -e`, ...), script files (`bash x.sh`, `./x.sh`,
+ *   `pwsh -File x.ps1`, `node x.mjs`, heredoc/echo-written scripts), and `package.json` scripts (`npm run x`)
  * - Reading, grepping, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
  * - Destructive git commands (`reset --hard`, `push --force`/`-f`/`--force-with-lease`/`+refspec`/`--delete`/`:refspec`/`--mirror`,
- *   `checkout --`/`.`/`-f`, `switch --discard-changes`/`-f`, `restore`, `clean -f`, `branch -D`/`-d -f`,
- *   `stash drop`/`clear`, `--no-verify`)
+ *   `checkout --`/`.`/`-f`/`-B`, `switch --discard-changes`/`-f`/`-C`, `restore`, `clean -f`, `branch -D`/`-f`/`-M`/`-C`,
+ *   `stash drop`/`clear`, `reflog expire`/`delete`, `gc --prune=now`, `prune`, `update-ref -d`, `filter-branch`/`filter-repo`,
+ *   `--no-verify`)
  * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`), including shell
  *   writes (`>`, `tee`, `sed -i`, `Set-Content`, copy/move onto them); shell writes to real `.env` files
  * - Unapproved package publishing (`npm`/`pnpm`/`yarn`/`bun publish` without `--dry-run`) and catastrophic recursive deletes
@@ -19,6 +24,7 @@
  * - 2: Blocked (corrective explanation written to stderr for Claude)
  */
 
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -231,7 +237,41 @@ const MAX_SHELL_NESTING = 5;
  * @returns {string[]}
  */
 function tokenizeShell(segment) {
-  return segment.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
+  // A word may join quoted and unquoted parts (`g"i"t`, `--ha''rd`); unterminated quotes fall back to `\S+`.
+  return segment.match(/(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+)+|\S+/g) ?? [];
+}
+
+/**
+ * Removes quoting from a word the way the shell does (`g""it` -> `git`, `"--hard"` -> `--hard`), keeping
+ * words whose quoted parts contain whitespace (commit messages, inline scripts) intact.
+ * @param {string} token
+ * @param {"bash" | "powershell"} dialect
+ * @returns {string}
+ */
+function normalizeWord(token, dialect) {
+  let spaced = false;
+  let word = token.replace(/"((?:\\.|[^"\\])*)"|'([^']*)'/g, (_m, dq, sq) => {
+    const inner = dq !== undefined ? dq.replace(/\\(["\\$`])/g, "$1") : sq;
+    if (/\s/.test(inner)) spaced = true;
+    return inner;
+  });
+  if (spaced || word === "") return token;
+  if (dialect === "powershell") word = word.replace(/`(?=[\w-])/g, "");
+  return word;
+}
+
+/**
+ * Normalizes every word of a segment (see `normalizeWord`); in Bash, `gi\t` runs `git`.
+ * @param {string} segment
+ * @param {"bash" | "powershell"} dialect
+ * @returns {string}
+ */
+function normalizeSegment(segment, dialect) {
+  const words = tokenizeShell(segment).map((t) => normalizeWord(t, dialect));
+  if (dialect === "bash" && words[0] && /^[\w\\-]+$/.test(words[0]) && words[0].includes("\\")) {
+    words[0] = words[0].replace(/\\/g, "");
+  }
+  return words.join(" ");
 }
 
 /**
@@ -304,33 +344,136 @@ function scriptFromTokens(tokens) {
 }
 
 /**
- * Extracts the script a PowerShell host (`pwsh`/`powershell`) is asked to run.
+ * Extracts the script (`-Command`/`-EncodedCommand`) or script file (`-File`) a PowerShell host runs.
  * @param {string[]} args
- * @returns {string | null}
+ * @returns {{ script: string | null, file: string | null }}
  */
-function powershellScript(args) {
+function powershellInvocation(args) {
   for (let i = 0; i < args.length; i += 1) {
     const tok = args[i];
     if (!/^[-/]/.test(tok)) {
       // Windows PowerShell treats a leading positional argument as `-Command`.
-      return scriptFromTokens(args.slice(i));
+      return { script: scriptFromTokens(args.slice(i)), file: null };
     }
     const name = tok.slice(1).toLowerCase();
     if (name === "e" || name === "ec" || (name.length >= 3 && "encodedcommand".startsWith(name))) {
       const encoded = unquoteScript(args[i + 1] ?? "");
-      return Buffer.from(encoded, "base64").toString("utf16le");
+      return { script: Buffer.from(encoded, "base64").toString("utf16le"), file: null };
     }
     if (name.length >= 1 && "command".startsWith(name)) {
-      return scriptFromTokens(args.slice(i + 1));
+      return { script: scriptFromTokens(args.slice(i + 1)), file: null };
     }
     if (name.length >= 1 && "file".startsWith(name)) {
-      return null;
+      return { script: null, file: args[i + 1] ?? null };
     }
     if (PWSH_ARG_ALIASES.has(name) || (name.length >= 3 && PWSH_ARG_OPTIONS.some((o) => o.startsWith(name)))) {
       i += 1;
     }
   }
-  return null;
+  return { script: null, file: null };
+}
+
+const START_PROCESS_VALUE_PARAMS = [
+  "workingdirectory",
+  "credential",
+  "redirectstandarderror",
+  "redirectstandardinput",
+  "redirectstandardoutput",
+  "verb",
+  "windowstyle",
+  "environment",
+];
+
+/**
+ * Splits a PowerShell array argument (`'reset','--hard'`) into its unquoted items.
+ * @param {string} value
+ * @returns {string[]}
+ */
+function splitArgumentList(value) {
+  const list = value.trim().replace(/^@?\(([\s\S]*)\)$/, "$1");
+  return (list.match(/"(?:\\.|[^"\\])*"|'[^']*'|[^,\s]+/g) ?? []).map(unquoteScript);
+}
+
+/**
+ * Builds the command lines `Start-Process`/`saps`/`start` (PowerShell or cmd) would launch.
+ * @param {string} lower
+ * @param {string[]} args
+ * @returns {string[]}
+ */
+function startProcessCommands(lower, args) {
+  let file = null;
+  const argItems = [];
+  const positional = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    const isOption = /^-[A-Za-z]/.test(tok) || /^\/[A-Za-z]+$/.test(tok);
+    if (!isOption) {
+      positional.push(tok);
+      continue;
+    }
+    const [rawName, attached] = tok.slice(1).split(/:(.*)/s);
+    const name = rawName.toLowerCase();
+    if ("filepath".startsWith(name) || name === "path" || name === "pspath") {
+      file = attached ?? args[(i += 1)] ?? null;
+    } else if (name.length >= 2 && ("argumentlist".startsWith(name) || name === "args")) {
+      let value = attached ?? args[(i += 1)] ?? "";
+      while ((value.endsWith(",") || args[i + 1]?.startsWith(",")) && i + 1 < args.length) {
+        value += ` ${args[(i += 1)]}`;
+      }
+      argItems.push(...splitArgumentList(value));
+    } else if (
+      (name.length >= 2 && START_PROCESS_VALUE_PARAMS.some((p) => p.startsWith(name))) ||
+      (tok.startsWith("/") && name === "d")
+    ) {
+      if (attached === undefined) i += 1;
+    }
+  }
+  const quotedTitle = lower === "start" && /^["']/.test(positional[0] ?? "");
+  if (!file) file = positional.shift() ?? null;
+  for (const tok of positional) argItems.push(...splitArgumentList(tok));
+  if (!file) return [];
+  const commands = [];
+  const program = unquoteScript(file);
+  if (program) commands.push([program, ...argItems].join(" "));
+  // cmd's `start "title" program args`: the first quoted argument is a window title.
+  if (quotedTitle && argItems.length) commands.push(argItems.join(" "));
+  return commands;
+}
+
+/** `find` tests that narrow which paths match, so `{}` no longer stands for the start paths. */
+const FIND_FILTER_TESTS = new Set([
+  "-name", "-iname", "-path", "-ipath", "-wholename", "-iwholename", "-regex", "-iregex", "-lname", "-ilname",
+  "-newer", "-anewer", "-cnewer", "-mtime", "-mmin", "-atime", "-amin", "-ctime", "-cmin", "-size", "-empty",
+  "-user", "-group", "-nouser", "-nogroup", "-perm", "-links", "-inum", "-samefile", "-prune",
+]);
+const FIND_EXEC_ACTIONS = new Set(["-exec", "-execdir", "-ok", "-okdir"]);
+
+/**
+ * Parses a `find` invocation into its start paths, `-exec`-style commands, and `-delete` usage.
+ * @param {string[]} args
+ * @returns {{ roots: string[], filtered: boolean, deletes: boolean, actions: string[][] }}
+ */
+function parseFind(args) {
+  let i = 0;
+  while (i < args.length && /^-[HLP]$|^-D$|^-O\d$/.test(args[i])) i += args[i] === "-D" ? 2 : 1;
+  const roots = [];
+  for (; i < args.length && !/^(?:-|\(|\\\(|!)/.test(args[i]); i += 1) roots.push(unquoteScript(args[i]));
+  const result = { roots: roots.length ? roots : ["."], filtered: false, deletes: false, actions: [] };
+  for (; i < args.length; i += 1) {
+    const tok = args[i];
+    if (FIND_FILTER_TESTS.has(tok)) result.filtered = true;
+    else if (tok === "-delete") result.deletes = true;
+    else if (FIND_EXEC_ACTIONS.has(tok)) {
+      const action = [];
+      for (i += 1; i < args.length; i += 1) {
+        const t = unquoteScript(args[i]);
+        if (t === ";" || t === "\\;" || t === "+" || t === "\\") break;
+        action.push(t);
+      }
+      if (action.length) result.actions.push(action);
+    }
+  }
+  return result;
 }
 
 /**
@@ -338,14 +481,14 @@ function powershellScript(args) {
  * Returns the innermost command plus any nested scripts (`bash -c`, `pwsh -Command`,
  * `cmd /c`, `eval`, `Invoke-Expression`, `env -S`) to inspect recursively.
  * @param {string} rawSegment
- * @returns {{ segment: string, nested: string[] }}
+ * @returns {{ segment: string, nested: string[], commandWord: string }} `commandWord` is the final command as written
  */
 function unwrapShellSegment(rawSegment) {
   const nested = [];
   let segment = rawSegment.trim();
+  let commandWord = "";
 
   for (let guard = 0; guard < 16; guard += 1) {
-    const before = segment;
     segment = stripLeadingEnvAssignments(segment)
       .replace(/^(?:\(\s*|\{\s+|!\s+)+/, "")
       .replace(/^(?:then|do|else|elif|if|while|until)\s+/i, "")
@@ -359,6 +502,7 @@ function unwrapShellSegment(rawSegment) {
 
     const tokens = tokenizeShell(segment);
     if (tokens.length === 0) break;
+    commandWord = tokens[0];
     const name = commandBasename(tokens[0]);
     const lower = name.toLowerCase();
     const args = tokens.slice(1);
@@ -408,8 +552,24 @@ function unwrapShellSegment(rawSegment) {
     }
 
     if (POWERSHELL_HOSTS.has(lower)) {
-      const script = powershellScript(args);
+      const { script } = powershellInvocation(args);
       if (script) nested.push(script);
+      segment = [name, ...args].join(" ");
+      break;
+    }
+
+    if (lower === "start-process" || lower === "saps" || lower === "start") {
+      nested.push(...startProcessCommands(lower, args));
+      segment = [name, ...args].join(" ");
+      break;
+    }
+
+    if (lower === "find") {
+      const { roots, filtered, actions } = parseFind(args);
+      // Without a narrowing test, `{}` is every path under the start paths, including the start paths themselves.
+      for (const action of actions) {
+        nested.push(action.map((t) => (t === "{}" && !filtered ? roots.join(" ") : t)).join(" "));
+      }
       segment = [name, ...args].join(" ");
       break;
     }
@@ -429,10 +589,10 @@ function unwrapShellSegment(rawSegment) {
     }
 
     segment = [name, ...args].join(" ");
-    if (segment === before) break;
+    break;
   }
 
-  return { segment, nested };
+  return { segment, nested, commandWord };
 }
 
 /**
@@ -441,7 +601,7 @@ function unwrapShellSegment(rawSegment) {
  * (`cat <<'EOF' > notes.md`, `git commit -F - <<'EOF'`) is data, where only unquoted
  * heredocs can still run `$(...)` / backtick substitutions.
  * @param {string} script
- * @returns {{ text: string, bodies: { body: string, interpreter: boolean, quoted: boolean }[] }}
+ * @returns {{ text: string, bodies: { body: string, interpreter: boolean, quoted: boolean, target: string | null }[] }}
  */
 function separateHeredocs(script) {
   const lines = script.split(/\r?\n/);
@@ -466,10 +626,13 @@ function separateHeredocs(script) {
       const prefix = line.slice(0, m.index).split(/\$\(|`|\(/).pop() ?? "";
       const feeder = unwrapShellSegment(splitShellSegments(prefix).pop() ?? "").segment;
       const feederName = commandBasename(tokenizeShell(feeder)[0] ?? "").toLowerCase();
+      // `cat > deploy.sh <<'EOF'` / `tee x.ps1 <<EOF` write a script that may run later in the same command.
+      const target = line.match(/(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?([^\s"'<>|;&()]+)/)?.[1] ?? null;
       bodies.push({
         body: body.join("\n"),
         interpreter: POSIX_SHELLS.has(feederName) || POWERSHELL_HOSTS.has(feederName) || feederName === "cmd",
         quoted: Boolean(m[2]) || m[4] === "\\",
+        target,
       });
     }
   }
@@ -541,38 +704,624 @@ function extractEmbeddedCommands(text, dialect) {
   return found.filter((inner) => inner.trim());
 }
 
+/** Script file extensions mapped to how their contents run. */
+const SCRIPT_EXTENSIONS = new Map([
+  ...[".sh", ".bash", ".zsh", ".ksh", ".command"].map((ext) => [ext, "bash"]),
+  [".bat", "cmd"],
+  [".cmd", "cmd"],
+  [".ps1", "powershell"],
+  [".psm1", "powershell"],
+  ...[".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".jsx", ".tsx"].map((ext) => [ext, "js"]),
+  [".py", "python"],
+  [".pyw", "python"],
+  [".pl", "perl"],
+  [".pm", "perl"],
+  [".rb", "ruby"],
+  [".php", "php"],
+]);
+const MAX_SCRIPT_BYTES = 1024 * 1024;
+
+/** Command names tried in place of a command word only known at runtime (`$cmd reset --hard`). */
+const UNRESOLVED_COMMAND_STANDINS = ["git", "rm", "Remove-Item", "npm", "cat", "tee", "cp"];
+const CD_COMMANDS = new Set(["cd", "chdir", "pushd", "set-location", "sl", "push-location"]);
+const PACKAGE_RUNNERS = new Set(["npm", "pnpm", "yarn", "bun"]);
+const PACKAGE_LIFECYCLE_ALIASES = new Map([
+  ["test", "test"],
+  ["t", "test"],
+  ["tst", "test"],
+  ["start", "start"],
+  ["stop", "stop"],
+  ["restart", "restart"],
+]);
+const BUN_SUBCOMMANDS = new Set([
+  "install", "i", "add", "a", "remove", "rm", "update", "outdated", "link", "unlink", "pm", "x", "test",
+  "build", "init", "create", "upgrade", "publish", "patch", "audit", "info", "repl", "exec",
+]);
+const NODE_LIKE = new Set(["node", "nodejs", "tsx", "ts-node", "bun", "deno"]);
+const NODE_EVAL_FLAGS = new Set(["-e", "--eval", "-p", "--print", "-pe", "-ep"]);
+const NODE_VALUE_OPTIONS = new Set([
+  "-r", "--require", "--import", "--loader", "--experimental-loader", "--input-type", "-C", "--conditions",
+  "--env-file", "--env-file-if-exists", "--title", "--test-reporter", "--test-reporter-destination",
+  "--test-name-pattern", "--test-skip-pattern", "--watch-path", "--inspect-port", "--tsconfig",
+]);
+const PYTHON_RE = /^(?:python(?:\d+(?:\.\d+)?)?|py|pypy3?)$/;
+
+/** Calls that run a command line or argv array. */
+const SPAWN_CALL_NAMES = [
+  "exec", "execSync", "execFile", "execFileSync", "spawn", "spawnSync", "fork", "execa", "execaSync",
+  "execaCommand", "execaCommandSync", "system", "popen", "Popen", "run", "call", "check_call", "check_output",
+  "getoutput", "getstatusoutput", "shell_exec", "passthru", "proc_open", "capture2", "capture3", "Command",
+].join("|");
+/** Calls that recursively delete a path. */
+const DELETE_CALL_NAMES = [
+  "rm", "rmSync", "rmdir", "rmdirSync", "rimraf", "rimrafSync", "remove", "removeSync", "emptyDir",
+  "emptyDirSync", "rmtree", "rm_rf", "rm_r", "remove_dir", "deleteSync", "deleteAsync", "del", "delSync",
+].join("|");
+const SPAWN_HINT_RE =
+  /\b(?:child_process|subprocess|execSync|execFileSync|spawnSync|spawn|execFile|exec|execa|fork|system|popen|Popen|shell_exec|passthru|proc_open|Open3|Command)\b|\bBun\.\$|\$`/;
+const WRITE_HINT_RE =
+  /\b(?:writeFile(?:Sync)?|appendFile(?:Sync)?|createWriteStream|write_text|write_bytes|copyFile(?:Sync)?|cpSync|rename(?:Sync)?|copyfile|copy2?|move|file_put_contents|truncate(?:Sync)?|unlink(?:Sync)?|rmSync)\b|\bopen\s*\([^)]*,\s*['"][^'"]*[wax+]/;
+
+/**
+ * Converts a Git Bash path (`/c/Proj/x.sh`) to a native Windows path; other paths only get forward slashes.
+ * @param {string} p
+ * @returns {string}
+ */
+function toNativePath(p) {
+  const s = p.replace(/\\/g, "/");
+  if (process.platform === "win32") {
+    const m = s.match(/^\/([a-zA-Z])(\/.*)?$/);
+    if (m) return `${m[1]}:${m[2] ?? "/"}`;
+  }
+  return s;
+}
+
+/**
+ * Lists the string literals in a piece of source code, unescaped.
+ * @param {string} code
+ * @returns {{ value: string, backtick: boolean }[]}
+ */
+function stringLiterals(code) {
+  const out = [];
+  for (const m of code.matchAll(/"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|`((?:\\.|[^`\\])*)`/g)) {
+    out.push({ value: (m[1] ?? m[2] ?? m[3]).replace(/\\(.)/g, "$1"), backtick: m[3] !== undefined });
+  }
+  return out;
+}
+
+/**
+ * Returns the `[start, end)` ranges of string literals, so call names written inside strings are not calls.
+ * @param {string} code
+ * @returns {[number, number][]}
+ */
+function literalSpans(code) {
+  return [...code.matchAll(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g)].map((m) => [
+    m.index,
+    m.index + m[0].length,
+  ]);
+}
+
+/**
+ * For every call to one of `names`, collects the string literals passed directly or inside arrays
+ * (and inside nested calls such as `path.join(...)` when `nestedCalls`); object literals are skipped,
+ * as are call names that appear inside string literals.
+ * @param {string} code
+ * @param {string} names Regex alternation of call names
+ * @param {boolean} nestedCalls
+ * @param {[number, number][]} [spans] Literal ranges from `literalSpans(code)`
+ * @returns {string[][]}
+ */
+function callArgumentLiterals(code, names, nestedCalls, spans = []) {
+  const calls = [];
+  for (const m of code.matchAll(new RegExp(String.raw`\b(?:${names})\s*\(`, "g"))) {
+    if (spans.some(([start, end]) => m.index >= start && m.index < end)) continue;
+    const literals = [];
+    const stack = [];
+    for (let i = m.index + m[0].length; i < code.length; i += 1) {
+      const ch = code[i];
+      if (ch === '"' || ch === "'" || ch === "`") {
+        let j = i + 1;
+        let value = "";
+        while (j < code.length && code[j] !== ch) {
+          if (code[j] === "\\") {
+            value += code[j + 1] ?? "";
+            j += 2;
+          } else {
+            value += code[j];
+            j += 1;
+          }
+        }
+        if (stack.every((s) => s === "[" || (nestedCalls && s === "("))) literals.push(value);
+        i = j;
+        continue;
+      }
+      if (ch === "(" || ch === "[" || ch === "{") stack.push(ch);
+      else if (ch === ")" || ch === "]" || ch === "}") {
+        if (stack.length === 0) break;
+        stack.pop();
+      }
+    }
+    calls.push(literals);
+  }
+  return calls;
+}
+
+/**
+ * Detects a script's language from its shebang line.
+ * @param {string} content
+ * @returns {string | null}
+ */
+function shebangKind(content) {
+  const m = content.match(/^#!\s*(\S+)(?:\s+(?:-\S+\s+)*(\S+))?/);
+  if (!m) return null;
+  let interpreter = path.posix.basename(m[1].replace(/\\/g, "/"));
+  if (interpreter === "env" && m[2]) interpreter = path.posix.basename(m[2]);
+  if (POSIX_SHELLS.has(interpreter)) return "bash";
+  if (POWERSHELL_HOSTS.has(interpreter)) return "powershell";
+  if (NODE_LIKE.has(interpreter)) return "js";
+  if (PYTHON_RE.test(interpreter)) return "python";
+  if (interpreter === "perl" || interpreter === "ruby" || interpreter === "php") return interpreter;
+  return null;
+}
+
+/**
+ * Drops comment lines (and PowerShell block comments) from a shell script; strips cmd's `@` echo prefix.
+ * @param {string} content
+ * @param {string} kind
+ * @returns {string}
+ */
+function stripScriptComments(content, kind) {
+  const text = kind === "powershell" ? content.replace(/<#[\s\S]*?#>/g, "") : content;
+  const commentRe = kind === "cmd" ? /^\s*(?:::|rem\b)/i : /^\s*#/;
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !commentRe.test(line))
+    .map((line) => (kind === "cmd" ? line.replace(/^\s*@/, "") : line))
+    .join("\n");
+}
+
+/**
+ * Returns the first positional argument, skipping options (and the values of `valueOptions`).
+ * @param {string[]} args
+ * @param {Set<string>} valueOptions
+ * @returns {string | undefined}
+ */
+function firstPositional(args, valueOptions = new Set()) {
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === "--") return args[i + 1];
+    if (valueOptions.has(args[i])) i += 1;
+    else if (!args[i].startsWith("-") && !args[i].startsWith("+")) return args[i];
+  }
+  return undefined;
+}
+
+/**
+ * Finds inline code (`node -e`, `python -c`, ...) and script files a command runs.
+ * @param {string} lower Lowercased command name
+ * @param {string} rawWord The command word as written
+ * @param {string[]} args
+ * @param {"bash" | "powershell"} dialect
+ * @returns {{ inline: { code: string, lang: string }[], files: { file: string, kind: string | null }[] }}
+ */
+function interpreterTargets(lower, rawWord, args, dialect) {
+  const out = { inline: [], files: [] };
+  const inline = (code, lang) => code !== undefined && out.inline.push({ code: unquoteScript(code), lang });
+  const file = (f, kind) => f !== undefined && out.files.push({ file: f, kind });
+
+  if (NODE_LIKE.has(lower)) {
+    let rest = args;
+    if (lower === "deno") {
+      if (rest[0] === "eval") {
+        inline(scriptFromTokens(rest.slice(1).filter((t) => !t.startsWith("-"))), "js");
+        return out;
+      }
+      if (rest[0] !== "run") return out;
+      rest = rest.slice(1);
+    } else if (lower === "bun") {
+      if (rest[0] === "run") rest = rest.slice(1);
+      else if (BUN_SUBCOMMANDS.has(rest[0])) return out;
+    }
+    for (let i = 0; i < rest.length; i += 1) {
+      const tok = rest[i];
+      const eq = tok.startsWith("--") ? tok.indexOf("=") : -1;
+      const flag = eq === -1 ? tok : tok.slice(0, eq);
+      if (NODE_EVAL_FLAGS.has(flag)) {
+        inline(eq === -1 ? rest[i + 1] : tok.slice(eq + 1), "js");
+        break;
+      }
+      if (tok === "--") {
+        file(rest[i + 1], "js");
+        break;
+      }
+      if (tok.startsWith("-")) {
+        if (eq === -1 && NODE_VALUE_OPTIONS.has(tok)) i += 1;
+        continue;
+      }
+      file(tok, "js");
+      break;
+    }
+  } else if (PYTHON_RE.test(lower)) {
+    for (let i = 0; i < args.length; i += 1) {
+      const tok = args[i];
+      if (tok === "-m") break;
+      const code = tok.match(/^-[BdEhiIOqsSuvVx]*c(.*)$/s);
+      if (code) {
+        inline(code[1] || args[i + 1], "python");
+        break;
+      }
+      if (tok === "-W" || tok === "-X") i += 1;
+      else if (!tok.startsWith("-")) {
+        file(tok, "python");
+        break;
+      }
+    }
+  } else if (lower === "perl" || lower === "ruby") {
+    const evalFlag = lower === "perl" ? /^-[A-Za-z]*[eE]$/ : /^-[A-Za-z]*e$/;
+    const idx = args.findIndex((t) => evalFlag.test(t));
+    if (idx !== -1) inline(args[idx + 1], lower);
+    else file(firstPositional(args, new Set(lower === "ruby" ? ["-r", "-I", "-C"] : ["-I", "-M"])), lower);
+  } else if (lower === "php") {
+    const idx = args.findIndex((t) => t === "-r" || t === "-f");
+    if (idx !== -1 && args[idx] === "-r") inline(args[idx + 1], "php");
+    else file(idx !== -1 ? args[idx + 1] : firstPositional(args, new Set(["-d", "-c"])), "php");
+  } else if (POSIX_SHELLS.has(lower)) {
+    if (!args.some((t) => /^-[a-zA-Z]*[cs][a-zA-Z]*$/.test(t))) {
+      file(firstPositional(args, new Set(["-o", "-O", "+O", "+o", "--rcfile", "--init-file"])), "bash");
+    }
+  } else if (POWERSHELL_HOSTS.has(lower)) {
+    const { file: psFile } = powershellInvocation(args);
+    if (psFile) file(psFile, "powershell");
+  } else if (lower === "source" || lower === ".") {
+    file(args[0], dialect);
+  } else if (/[\\/]/.test(rawWord) || SCRIPT_EXTENSIONS.has(path.extname(unquoteScript(rawWord)).toLowerCase())) {
+    // Direct execution (`./deploy.sh`, `.\build.ps1`, `x.bat`): only files with a known extension or shebang.
+    file(rawWord, null);
+  }
+  return out;
+}
+
+/**
+ * Returns the end of the first word of a segment when it is only known at runtime
+ * (`$cmd`, `${tool}`, `$(echo git)`, `` `which git` ``, `%GIT%`), plus the rest of the segment.
+ * @param {string} segment
+ * @returns {string | null} The rest of the segment after that word, or null when the command word is literal
+ */
+function unresolvedCommandRest(segment) {
+  let depth = 0;
+  let quote = null;
+  let i = 0;
+  for (; i < segment.length; i += 1) {
+    const ch = segment[i];
+    if (quote) {
+      if (ch === quote) quote = null;
+    } else if (ch === '"' || ch === "'" || (ch === "`" && depth === 0 && i === 0)) {
+      quote = ch;
+    } else if (ch === "(" || ch === "{") depth += 1;
+    else if (ch === ")" || ch === "}") depth -= 1;
+    else if (/\s/.test(ch) && depth <= 0) break;
+  }
+  const word = segment.slice(0, i);
+  if (!/[$`]|%\w+%/.test(word)) return null;
+  const rest = segment.slice(i).trim();
+  return rest || null;
+}
+
+/**
+ * Records simple variable assignments so later `$name` references can be expanded.
+ * Returns null for a pure Bash assignment, the command to run for PowerShell `$x = <command>`,
+ * or the segment unchanged.
+ * @param {string} segment
+ * @param {"bash" | "powershell"} dialect
+ * @param {Map<string, string>} vars
+ * @returns {string | null}
+ */
+function recordAssignments(segment, dialect, vars) {
+  if (dialect === "powershell") {
+    const m = segment.match(/^\$((?:env:)?[A-Za-z_]\w*)\s*=(?!=)\s*([\s\S]+)$/i);
+    if (!m) return segment;
+    const value = m[2].trim();
+    const tokens = tokenizeShell(value);
+    if (tokens.length === 1 && /^(?:["'$]|[\w.:\\/-]+$)/.test(value)) {
+      vars.set(m[1].toLowerCase(), unquoteScript(substituteVariables(value, vars, dialect)));
+      return null;
+    }
+    return value;
+  }
+  // `set -- git reset --hard` sets the positional parameters that `"$@"` / `$*` expand to.
+  const positional = segment.match(/^set\s+--\s+([\s\S]+)$/);
+  if (positional) {
+    const value = tokenizeShell(substituteVariables(positional[1], vars, dialect)).map(unquoteScript).join(" ");
+    vars.set("@", value);
+    vars.set("*", value);
+    return null;
+  }
+  const body = segment.replace(/^(?:export|declare|typeset|local|readonly)\s+(?:-\w+\s+)*/, "");
+  if (!/^[A-Za-z_]\w*=/.test(body) || stripLeadingEnvAssignments(`${body} `)) return segment;
+  for (const tok of tokenizeShell(body)) {
+    const m = tok.match(/^([A-Za-z_]\w*)=([\s\S]*)$/);
+    if (m) vars.set(m[1], unquoteScript(substituteVariables(m[2], vars, dialect)));
+  }
+  return null;
+}
+
+/**
+ * Expands known variables (`$name`, `${name}`, PowerShell `$env:NAME`) outside single quotes.
+ * @param {string} text
+ * @param {Map<string, string>} vars
+ * @param {"bash" | "powershell"} dialect
+ * @returns {string}
+ */
+function substituteVariables(text, vars, dialect) {
+  if (vars.size === 0 || !text.includes("$")) return text;
+  const nameRe =
+    dialect === "powershell"
+      ? /^\$(?:\{([^}]+)\}|((?:env:)?[A-Za-z_]\w*))/i
+      : /^\$(?:\{([A-Za-z_]\w*|[@*])\}|([A-Za-z_]\w*|[@*]))/;
+  const escapeChar = dialect === "bash" ? "\\" : "`";
+  let out = "";
+  let single = false;
+  let double = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (single) {
+      out += ch;
+      if (ch === "'") single = false;
+      continue;
+    }
+    if (ch === escapeChar) {
+      out += ch + (text[i + 1] ?? "");
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && !double) single = true;
+    else if (ch === '"') double = !double;
+    else if (ch === "$") {
+      const m = text.slice(i).match(nameRe);
+      const key = m ? (m[1] ?? m[2]) : null;
+      const lookup = key && (dialect === "powershell" ? key.toLowerCase() : key);
+      if (lookup && vars.has(lookup)) {
+        const end = i + m[0].length;
+        if (lookup === "@" && double && text[i - 1] === '"' && text[end] === '"') {
+          // `"$@"` expands to separate words, not one quoted string.
+          out = out.slice(0, -1) + vars.get(lookup);
+          double = false;
+          i = end;
+          continue;
+        }
+        out += vars.get(lookup);
+        i = end - 1;
+        continue;
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
 /**
  * Expands a shell command into every command segment it would run, including wrapped,
- * nested-interpreter, and substituted commands.
+ * nested-interpreter, substituted, variable-built, and scripted commands. Inline interpreter code
+ * and script files that run commands are inspected too; findings that are not shell segments
+ * (e.g. inline code reading `.env`) are returned as `reasons`.
  * @param {string} command
  * @param {"bash" | "powershell"} dialect
- * @returns {{ segments: string[], tooDeep: boolean }}
+ * @param {{ cwd?: string }} [options]
+ * @returns {{ segments: string[], reasons: string[], tooDeep: boolean }}
  */
-export function expandShellCommand(command, dialect = "bash") {
-  const result = { segments: [], tooDeep: false };
-  const visit = (script, depth) => {
+export function expandShellCommand(command, dialect = "bash", options = {}) {
+  const result = { segments: [], reasons: [], tooDeep: false };
+  const seenFiles = new Set();
+  const writtenScripts = new Map();
+  const packageScripts = new Map();
+
+  const readPackageScripts = (cwd) => {
+    if (!packageScripts.has(cwd)) {
+      let scripts = {};
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(cwd, "package.json"), "utf8"));
+        if (parsed && typeof parsed.scripts === "object" && parsed.scripts) scripts = parsed.scripts;
+      } catch {
+        // No readable package.json: nothing to inspect.
+      }
+      packageScripts.set(cwd, scripts);
+    }
+    return packageScripts.get(cwd);
+  };
+
+  const inspectCode = (rawCode, lang, inline, depth, scope) => {
+    // Script files: whole-line comments are not code (`// execSync("git reset --hard")`).
+    const code = inline
+      ? rawCode
+      : rawCode
+          .split(/\r?\n/)
+          .filter((line) => !/^\s*(?:\/\/|\/\*|\*|#)/.test(line))
+          .join("\n");
+    const spans = inline ? [] : literalSpans(code);
+    const runCommand = (cmd) => {
+      if (cmd && cmd.trim()) visit(cmd, depth + 1, "bash", { cwd: scope.cwd, vars: new Map() });
+    };
+    for (const literals of callArgumentLiterals(code, SPAWN_CALL_NAMES, false, spans)) {
+      for (const literal of literals) runCommand(literal);
+      if (literals.length > 1) runCommand(literals.join(" "));
+    }
+    if (lang === "js") {
+      // zx / Bun shell tagged templates: $`git reset --hard`
+      for (const m of code.matchAll(/\$`((?:\\.|[^`\\])*)`/g)) {
+        if (!spans.some(([start, end]) => m.index > start && m.index < end)) runCommand(m[1]);
+      }
+    } else if (lang !== "python") {
+      // Perl/Ruby/PHP backticks, `qx(...)`, and `%x(...)` run shell commands.
+      for (const m of code.matchAll(/`([^`]*)`|\bqx\s*[({/]([^)}/]*)[)}/]|%x[({[]([^)}\]]*)[)}\]]/g)) {
+        runCommand(m[1] ?? m[2] ?? m[3]);
+      }
+    }
+    const where = inline ? `inline ${lang} code` : `${lang} script`;
+    if (inline) {
+      const literals = stringLiterals(code).map((l) => l.value);
+      if (SPAWN_HINT_RE.test(code)) for (const literal of literals) runCommand(literal);
+      const envFile = literals.find((l) => isBlockedEnvPath(l));
+      if (envFile) {
+        result.reasons.push(
+          `[security.md] Blocked ${where} that references real environment file \`${envFile}\`. Inspect \`.env.example\` instead so secrets are not exposed.`,
+        );
+      }
+      const lockfile = WRITE_HINT_RE.test(code) ? literals.find((l) => isLockfilePath(l)) : undefined;
+      if (lockfile) {
+        result.reasons.push(
+          `[core-workflow.md] Blocked ${where} that writes lockfile \`${lockfile}\`. Update dependencies through your package manager instead of hand-editing lockfiles.`,
+        );
+      }
+    }
+    for (const literals of callArgumentLiterals(code, DELETE_CALL_NAMES, inline, spans)) {
+      const target = literals.find((l) => CRITICAL_DELETE_TARGETS.has(normalizeDeleteTarget(l)));
+      if (target) {
+        result.reasons.push(
+          `[core-workflow.md] Blocked ${where} that deletes \`${target}\`: deleting root or core repository directories requires explicit user approval.`,
+        );
+      }
+    }
+  };
+
+  const inspectScript = (content, kind, depth, scope) => {
+    if (kind === "bash" || kind === "cmd" || kind === "powershell") {
+      const lang = kind === "powershell" ? "powershell" : "bash";
+      visit(stripScriptComments(content, kind), depth, lang, { cwd: scope.cwd, vars: new Map() });
+    } else {
+      if (depth > MAX_SHELL_NESTING) {
+        result.tooDeep = true;
+        return;
+      }
+      inspectCode(content, kind, false, depth, scope);
+    }
+  };
+
+  const resolveScriptPath = (rawPath, scope) => {
+    const target = unquoteScript(rawPath ?? "");
+    if (!target || /[$`%*?]/.test(target) || isBlockedEnvPath(target)) return null;
+    return path.resolve(scope.cwd, toNativePath(target));
+  };
+
+  /** Records a script written earlier in the same command (heredoc, `echo > x.sh`) so running it is inspected. */
+  const recordWrittenScript = (rawPath, content, scope) => {
+    const abs = resolveScriptPath(rawPath, scope);
+    if (abs && SCRIPT_EXTENSIONS.has(path.extname(abs).toLowerCase())) writtenScripts.set(abs, content);
+  };
+
+  const visitFile = (rawPath, hintKind, depth, scope) => {
+    const abs = resolveScriptPath(rawPath, scope);
+    if (!abs || seenFiles.has(abs)) return;
+    seenFiles.add(abs);
+    let content = writtenScripts.get(abs);
+    if (content === undefined) {
+      try {
+        const stat = fs.statSync(abs);
+        if (!stat.isFile() || stat.size > MAX_SCRIPT_BYTES) return;
+        content = fs.readFileSync(abs, "utf8");
+      } catch {
+        return;
+      }
+    }
+    if (content.includes("\0")) return;
+    const kind = SCRIPT_EXTENSIONS.get(path.extname(abs).toLowerCase()) ?? shebangKind(content) ?? hintKind;
+    if (kind) inspectScript(content, kind, depth + 1, scope);
+  };
+
+  /** Follows what a normalized segment runs beyond itself: cd, package scripts, interpreters, script files. */
+  const followSegment = (segment, rawSegment, commandWord, depth, dialectHere, scope) => {
+    const tokens = tokenizeShell(segment);
+    if (tokens.length === 0) return;
+    // The command word as written (`./deploy.sh`), since the segment keeps only its basename.
+    const rawWord = commandWord || tokens[0];
+    const lower = commandBasename(rawWord).toLowerCase();
+    const args = tokens.slice(1);
+
+    if (CD_COMMANDS.has(lower)) {
+      const dir = firstPositional(args, new Set(["-Path", "-LiteralPath"]));
+      if (dir && dir !== "-" && !/[$`%~]/.test(dir)) scope.cwd = path.resolve(scope.cwd, toNativePath(unquoteScript(dir)));
+      return;
+    }
+
+    if (PACKAGE_RUNNERS.has(lower)) {
+      const positional = args.filter((t) => !t.startsWith("-"));
+      const sub = positional[0];
+      let name;
+      if (["run", "run-script", "rum", "urn"].includes(sub)) name = positional[1];
+      else if (PACKAGE_LIFECYCLE_ALIASES.has(sub) && !(lower === "bun" && sub === "test")) {
+        name = PACKAGE_LIFECYCLE_ALIASES.get(sub);
+      } else if (lower !== "npm") name = sub;
+      if (name) {
+        const scripts = readPackageScripts(scope.cwd);
+        for (const key of [`pre${name}`, name, `post${name}`]) {
+          if (typeof scripts[key] === "string") visit(scripts[key], depth + 1, "bash", scope);
+        }
+      }
+    }
+
+    const targets = interpreterTargets(lower, rawWord, args, dialectHere);
+    for (const { code, lang } of targets.inline) {
+      if (depth + 1 > MAX_SHELL_NESTING) result.tooDeep = true;
+      else inspectCode(code, lang, true, depth + 1, scope);
+    }
+    for (const { file, kind } of targets.files) visitFile(file, kind, depth, scope);
+
+    // PowerShell `[System.Diagnostics.Process]::Start("git", "reset --hard")`
+    if (dialectHere === "powershell" && /\bProcess\]::Start\s*\(/i.test(rawSegment)) {
+      for (const literals of callArgumentLiterals(rawSegment, "Start", false)) {
+        if (literals.length) visit(literals.join(" "), depth + 1, dialectHere, scope);
+      }
+    }
+
+    // `echo 'git reset --hard' > x.sh` writes a script that may run later in the same command.
+    if (lower === "echo" || lower === "printf") {
+      const redirect = tokens.findIndex((t) => /^\d?>>?/.test(t));
+      const target = redirect === -1 ? undefined : tokens[redirect].replace(/^\d?>>?/, "") || tokens[redirect + 1];
+      if (target) {
+        const body = tokens.slice(1, redirect).filter((t) => !t.startsWith("-")).map(unquoteScript).join(" ");
+        recordWrittenScript(target, lower === "printf" ? body.replace(/\\n/g, "\n") : body, scope);
+      }
+    }
+  };
+
+  const visitSegment = (rawSegment, depth, dialectHere, scope) => {
+    const assigned = recordAssignments(rawSegment.trim(), dialectHere, scope.vars);
+    if (assigned === null) return;
+    const substituted = substituteVariables(assigned, scope.vars, dialectHere);
+    const { segment, nested, commandWord } = unwrapShellSegment(normalizeSegment(substituted, dialectHere));
+    if (segment) result.segments.push(segment);
+    const rest = unresolvedCommandRest(segment);
+    if (rest) for (const name of UNRESOLVED_COMMAND_STANDINS) result.segments.push(`${name} ${rest}`);
+    for (const inner of nested) visit(inner, depth + 1, dialectHere, scope);
+    followSegment(segment, substituted, commandWord, depth, dialectHere, scope);
+  };
+
+  const visit = (script, depth, dialectHere, scope) => {
     if (depth > MAX_SHELL_NESTING) {
       result.tooDeep = true;
       return;
     }
-    const { text, bodies } = dialect === "bash" ? separateHeredocs(script) : { text: script, bodies: [] };
-    for (const { body, interpreter, quoted } of bodies) {
+    const { text: rawText, bodies } =
+      dialectHere === "bash" ? separateHeredocs(script) : { text: script, bodies: [] };
+    // Line continuations (`\` in Bash, a trailing backtick in PowerShell) join one command across lines.
+    const text = rawText.replace(dialectHere === "bash" ? /\\\r?\n/g : /`\r?\n/g, " ");
+    for (const { body, interpreter, quoted, target } of bodies) {
       if (interpreter) {
-        visit(body, depth + 1);
-      } else if (!quoted) {
-        for (const inner of extractEmbeddedCommands(body, dialect)) visit(inner, depth + 1);
+        visit(body, depth + 1, dialectHere, scope);
+        continue;
       }
+      if (!quoted) {
+        for (const inner of extractEmbeddedCommands(body, dialectHere)) visit(inner, depth + 1, dialectHere, scope);
+      }
+      if (target) recordWrittenScript(target, body, scope);
     }
-    for (const inner of extractEmbeddedCommands(text, dialect)) {
-      visit(inner, depth + 1);
+    for (const inner of extractEmbeddedCommands(text, dialectHere)) {
+      visit(inner, depth + 1, dialectHere, scope);
     }
     for (const rawSegment of splitShellSegments(text)) {
-      const { segment, nested } = unwrapShellSegment(rawSegment);
-      if (segment) result.segments.push(segment);
-      for (const inner of nested) visit(inner, depth + 1);
+      visitSegment(rawSegment, depth, dialectHere, scope);
     }
   };
-  visit(command, 0);
+
+  visit(command, 0, dialect, { cwd: options.cwd ?? process.cwd(), vars: new Map() });
   return result;
 }
 
@@ -714,12 +1463,39 @@ function checkGitSegment(segment) {
 
   if (
     subcommand === "branch" &&
-    (rest.some((t) => hasShortFlag(t, "D")) ||
-      (rest.some((t) => t === "--delete" || hasShortFlag(t, "d")) &&
-        rest.some((t) => t === "--force" || hasShortFlag(t, "f"))))
+    rest.some((t) => t === "--force" || hasShortFlag(t, "D") || hasShortFlag(t, "f") || hasShortFlag(t, "M") || hasShortFlag(t, "C"))
   ) {
     reasons.push(
-      "[core-workflow.md] Blocked `git branch -D`: force-deleting a branch requires explicit user approval (use `-d` only when requested).",
+      "[core-workflow.md] Blocked `git branch -D` / `-f` / `-M` / `-C`: force-deleting, force-moving, or overwriting a branch requires explicit user approval (use `-d` only when requested).",
+    );
+  }
+
+  if (
+    (subcommand === "checkout" && rest.some((t) => hasShortFlag(t, "B"))) ||
+    (subcommand === "switch" && rest.some((t) => t === "--force-create" || hasShortFlag(t, "C")))
+  ) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git checkout -B` / `git switch -C`: force-resetting an existing branch requires explicit user approval.",
+    );
+  }
+
+  if (
+    (subcommand === "reflog" && ["expire", "delete"].includes(rest[0]?.toLowerCase())) ||
+    (subcommand === "gc" && rest.some((t) => /^--prune=(?:now|all)$/i.test(t))) ||
+    (subcommand === "prune" && !rest.some((t) => t === "--dry-run" || hasShortFlag(t, "n")))
+  ) {
+    reasons.push(
+      "[core-workflow.md] Blocked `git reflog expire`/`delete`, `git gc --prune=now`, or `git prune`: destroying the reflog or unreachable objects removes the way to recover lost work and requires explicit user approval.",
+    );
+  }
+
+  if (subcommand === "update-ref" && rest.some((t) => t === "--delete" || hasShortFlag(t, "d"))) {
+    reasons.push("[core-workflow.md] Blocked `git update-ref -d`: deleting refs requires explicit user approval.");
+  }
+
+  if (subcommand === "filter-branch" || subcommand === "filter-repo") {
+    reasons.push(
+      `[core-workflow.md] Blocked \`git ${subcommand}\`: rewriting repository history requires explicit user approval.`,
     );
   }
 
@@ -932,6 +1708,18 @@ function checkDangerousShellSegment(segment) {
     }
   }
 
+  // 4. Block `find <critical path> -delete` without a narrowing test (`-name`, `-path`, `-mtime`, ...)
+  const tokens = tokenizeShell(segment);
+  if (commandBasename(tokens[0] ?? "").toLowerCase() === "find") {
+    const { roots, filtered, deletes } = parseFind(tokens.slice(1));
+    const dangerous = deletes && !filtered && roots.find((r) => CRITICAL_DELETE_TARGETS.has(normalizeDeleteTarget(r)));
+    if (dangerous) {
+      reasons.push(
+        `[core-workflow.md] Blocked \`find ${dangerous} -delete\`: deleting everything under root or core repository directories requires explicit user approval.`,
+      );
+    }
+  }
+
   return reasons;
 }
 
@@ -989,13 +1777,15 @@ export function evaluatePreTool(payload, options = {}) {
 
   if (SHELL_TOOLS.has(toolName)) {
     const command = typeof toolInput.command === "string" ? toolInput.command : "";
-    const { segments, tooDeep } = expandShellCommand(command, toolName === "PowerShell" ? "powershell" : "bash");
-    if (tooDeep) {
+    const cwd = options.cwd ?? (typeof payload.cwd === "string" && payload.cwd ? payload.cwd : process.cwd());
+    const expanded = expandShellCommand(command, toolName === "PowerShell" ? "powershell" : "bash", { cwd });
+    if (expanded.tooDeep) {
       reasons.push(
-        `[core-workflow.md] Blocked shell command nested more than ${MAX_SHELL_NESTING} levels deep (\`-c\`/\`eval\`/substitution); run the inner command directly so it can be checked.`,
+        `[core-workflow.md] Blocked shell command nested more than ${MAX_SHELL_NESTING} levels deep (\`-c\`/\`eval\`/substitution/scripts); run the inner command directly so it can be checked.`,
       );
     }
-    for (const segment of segments) {
+    reasons.push(...expanded.reasons);
+    for (const segment of expanded.segments) {
       reasons.push(...checkGitSegment(segment));
       reasons.push(...checkEnvReadSegment(segment));
       reasons.push(...checkShellWriteSegment(segment));
@@ -1003,9 +1793,10 @@ export function evaluatePreTool(payload, options = {}) {
     }
   }
 
+  const unique = [...new Set(reasons)];
   return {
-    blocked: reasons.length > 0,
-    reasons,
+    blocked: unique.length > 0,
+    reasons: unique,
   };
 }
 
