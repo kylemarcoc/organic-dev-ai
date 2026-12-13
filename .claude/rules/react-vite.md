@@ -7,27 +7,30 @@ paths:
   - "index.html"
 ---
 
-# React & Vite
+# React 19 & Vite
 
-## Component Purity & Structure
-- Keep render functions pure: never mutate external state, trigger fetches, or fire side effects directly during render.
-- Keep components focused and small. Extract reusable logic into custom hooks (`use*`) and pure formatting/domain logic into plain `.ts` helpers.
+## React 19 Modernization
+- Pass `ref` directly as a regular prop in function components instead of wrapping with `forwardRef`.
+- Never use APIs removed in React 19: `ReactDOM.render`, `ReactDOM.hydrate`, `findDOMNode`, string refs (`ref="name"`), or `defaultProps`/`propTypes` on function components.
+- Type component props directly on the function signature instead of `React.FC`; use React 19 Actions (`useActionState`, `useFormStatus`) cleanly for simple async transitions while keeping complex validated forms on React Hook Form + Zod.
+
+## Component Purity & Render Safety
+- Keep render functions pure: never mutate props, hook arguments, or external state, trigger fetches, or read/write `ref.current` during render (preserves StrictMode & React Compiler safety).
+- Declare components and `React.lazy(...)` exclusively at module scope—never inside another component body (causes full subtree unmount/remount on every render).
+- Keep components focused and small. Extract reusable stateful logic into custom hooks (`use*`) and pure domain/formatting logic into plain `.ts` helpers.
 - Derive values during render (or memoize only when measurably expensive) instead of duplicating state and syncing it via `useEffect`.
 
 ## Effects & Lifecycle
 - Use `useEffect` strictly to synchronize with external systems (DOM APIs, subscriptions, timers, network requests), never for user-event responses or state derivation.
-- Always return a cleanup function for subscriptions, listeners, timers, and in-flight requests (`AbortController`).
-- Keep hook dependency arrays honest; fix the underlying structure instead of disabling `exhaustive-deps`.
+- Always supply an intentional dependency array (avoid bare `useEffect(() => { ... })` running on every render) and return a cleanup function for subscriptions, listeners, timers, and `AbortController` requests.
+- Keep hook dependency arrays honest; fix the underlying structure instead of disabling `react-hooks/*` rules.
 
-## State, Keys & Props
-- Keep state as local as possible; lift it only when multiple siblings must share it.
+## State, Keys, JSX & Context
+- Keep state as local as possible; lift it only when multiple siblings must share it, and memoize or split Context values rather than passing fresh inline objects (`value={{ ... }}`) on every render.
 - Use stable, unique IDs for list `key` props—never array indices for lists that can reorder, filter, or mutate.
-- Define explicit prop types; avoid blind `{...props}` spreading on custom components unless building a thin DOM primitive wrapper.
-
-## Accessibility Baseline
-- Prefer native semantic HTML (`<button>`, `<a>`, `<label>`, `<main>`, `<nav>`, `<dialog>`) over clickable `<div>`/`<span>` elements.
-- Every interactive control must be keyboard-operable with a visible focus indicator; every input must have an accessible label; every non-decorative image needs meaningful `alt` text.
+- Guard numeric conditionals explicitly (`count > 0 ? <Badge /> : null`) instead of `{count && <Badge />}` which leaks `0` into the DOM.
+- Define explicit prop types; avoid blind `{...props}` spreading on custom components unless building a thin DOM primitive wrapper. Follow `.claude/rules/accessibility.md` for semantic controls and focus discipline.
 
 ## Vite Hygiene
-- Access client config exclusively via `import.meta.env.VITE_*` and validate required values at startup.
-- Lazy-load heavy routes or infrequently used views with `React.lazy` + `Suspense` and an explicit error/fallback boundary.
+- Access client config exclusively via `import.meta.env.VITE_*` (never `process.env.*` in browser `src/` code), type keys in `src/vite-env.d.ts`, and validate required values at startup.
+- Lazy-load heavy routes or infrequently used views with module-scope `React.lazy` + `<Suspense>` + an Error Boundary, and handle `vite:preloadError` for stale chunks after deployments.

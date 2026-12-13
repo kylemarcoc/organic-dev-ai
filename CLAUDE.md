@@ -16,15 +16,18 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/core-workflow.md` | Always loaded | Reading before editing, planning, minimal diffs, verification, git hygiene |
 | `.claude/rules/architecture.md` | `app/`, `features/`, `shared/` | Feature-first vertical slices, `shared -> features -> app` flow, isolation, intra-slice file roles |
 | `.claude/rules/typescript-javascript.md` | JS/TS & `tsconfig` | Strict typing, runtime validation, ESM/immutability, async & error handling |
-| `.claude/rules/react-vite.md` | React, hooks, Vite | Pure render, effect discipline, state flow, accessibility, Vite env & bundles |
+| `.claude/rules/react-vite.md` | React, hooks, Vite | React 19 idioms, pure render, module-scope lazy/components, effect discipline, Vite env & bundles |
+| `.claude/rules/react-router.md` | Router, routes, JSX/TSX | React Router v7 `"react-router"` imports, `<Link>` SPA navigation, Zod params/URL state, route resilience |
+| `.claude/rules/accessibility.md` | JSX/TSX, HTML, CSS | Semantic controls, keyboard/focus management, dialogs/overlays, live regions, `axe` verification |
+| `.claude/rules/error-handling.md` | JS/TS & JSX/TSX | Layered Error Boundaries, 4-state async UI, resilient `http.ts` client, global errors & logging |
 | `.claude/rules/tanstack-query.md` | React, hooks, query/API modules | Server state, `queryOptions` factories, v5 signatures, cancellation, invalidation |
 | `.claude/rules/zustand.md` | Store & slice modules | Shared client UI state, Zustand v5 curried TS & `useShallow`, atomic selectors, `persist` `partialize`, test resets |
 | `.claude/rules/react-hook-form.md` | React, hooks, form/schema modules | Zod resolver validation, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
 | `.claude/rules/zod.md` | Schema, API, config, form modules | Zod v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, safe coercion, discriminated unions |
-| `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Design tokens, static class names, `@layer` discipline, responsive & motion |
-| `.claude/rules/security.md` | App code, HTML, config, deps | Client secret safety, XSS prevention, URL validation, auth storage, supply chain |
+| `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Tailwind v4 `@theme`/CSS-first setup, semantic tokens, `cn()` composition, static classes, focus & motion |
+| `.claude/rules/security.md` | App code, HTML, config, deps | Client secret & `VITE_*` safety, XSS prevention, URL validation, auth storage, CSP/SRI, supply chain |
 | `.claude/rules/performance.md` | App code, CSS, HTML, Vite config | Async waterfalls, bundle splitting & tree-shaking, Core Web Vitals (LCP/CLS/INP), rendering & virtualization |
-| `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first assertions, accessible locators, determinism, test layering |
+| `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first assertions, accessible locators, `axe` checks, determinism, no `.only`, test layering |
 
 ## Reusable Skills
 

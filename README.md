@@ -19,7 +19,10 @@ organic-dev-ai/
 │   │   ├── core-workflow.md                 # Always loaded (no paths frontmatter)
 │   │   ├── architecture.md                  # Scoped to feature-first app/, features/, shared/ modules
 │   │   ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
-│   │   ├── react-vite.md                    # Scoped to React components, hooks, Vite config
+│   │   ├── react-vite.md                    # Scoped to React 19 components, hooks, Vite config
+│   │   ├── react-router.md                  # Scoped to React Router v7 router, routes, JSX/TSX
+│   │   ├── accessibility.md                 # Scoped to JSX/TSX, HTML, and CSS SPA accessibility
+│   │   ├── error-handling.md                # Scoped to Error Boundaries, async UI, HTTP client, logging
 │   │   ├── tanstack-query.md                # Scoped to React components, hooks, query/API modules
 │   │   ├── zustand.md                       # Scoped to store and slice modules
 │   │   ├── react-hook-form.md               # Scoped to React components, hooks, form/schema modules

@@ -13,15 +13,17 @@ paths:
 ## Test Behavior, Not Implementation
 - Assert observable behavior and public contracts (rendered output, navigation, API effects, return values)—not private helpers, internal hook state, or Tailwind class lists.
 - Every bug fix should include a regression test that fails before the fix and passes after it.
+- Never commit focused tests (`.only`, `fit`, `fdescribe`) that silently skip the rest of the suite in CI.
 
-## Accessible Locators First
+## Accessible Locators & A11y Checks
 - Prefer user-facing queries in order: `getByRole`, `getByLabel` / `getByLabelText`, `getByPlaceholder`, `getByText`.
-- Avoid brittle CSS/DOM structure selectors (`div > span:nth-child(2)`). Use `data-testid` only when no semantic locator exists.
+- Avoid brittle CSS/DOM structure selectors (`container.querySelector(...)`, `div > span:nth-child(2)`). Use `data-testid` only when no semantic locator exists.
 - Simulate real user interactions (`userEvent` in Vitest / Testing Library; Playwright locator actions like `.click()`, `.fill()`).
+- Add automated accessibility assertions (`vitest-axe` or `@axe-core/playwright`) on primary views, forms, and dialogs.
 
 ## Determinism & Isolation
 - Tests must be independent and order-agnostic: reset mocks, storage, and DOM state between tests.
-- Never rely on live external networks or arbitrary sleeps (`setTimeout`, `waitForTimeout`). Use explicit request mocking (e.g., MSW / Playwright route interception), fake timers where needed, and Playwright's auto-waiting web-first assertions (`expect(locator).toBeVisible()`).
+- Never rely on live external networks or arbitrary sleeps (`setTimeout`, `waitForTimeout`). Configure MSW with `onUnhandledRequest: "error"` (or Playwright route interception), use fake timers where needed, and rely on Playwright's auto-waiting web-first assertions (`expect(locator).toBeVisible()`).
 
 ## Right Test Layer
 - **Vitest (unit & component)**: Pure functions, validation schemas, custom hooks, and isolated interactive components.
