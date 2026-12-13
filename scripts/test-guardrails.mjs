@@ -16,6 +16,7 @@ import {
 } from "../.claude/hooks/post-edit-typecheck-lint.mjs";
 import {
   evaluatePreTool,
+  expandShellCommand,
   isBlockedEnvPath,
   isLockfilePath,
 } from "../.claude/hooks/pre-tool-guard.mjs";
@@ -2610,6 +2611,158 @@ test("pre-tool-guard closes destructive git gaps: lease pushes, remote deletes, 
   for (const command of allowedCommands) {
     assert.equal(bash(command), false, `Expected command to be allowed: ${command}`);
   }
+});
+
+test("pre-tool-guard unwraps prefixed, nested, substituted, and heredoc shell commands", () => {
+  const encoded = Buffer.from("git reset --hard", "utf16le").toString("base64");
+  const bash = (command) => ["Bash", command];
+  const pwsh = (command) => ["PowerShell", command];
+
+  const blockedCases = [
+    // Prefix wrappers, full paths, alias-bypass backslash, grouping, control flow, backgrounding
+    bash("sudo rm -rf /"),
+    bash("sudo -u root rm -rf /"),
+    bash("doas rm -rf ~"),
+    bash("\\rm -rf /"),
+    bash("/usr/bin/git reset --hard"),
+    bash('"C:\\Program Files\\Git\\cmd\\git.exe" reset --hard'),
+    bash("nohup git push --force &"),
+    bash("time git reset --hard"),
+    bash("env FOO=1 git reset --hard"),
+    bash("command git reset --hard"),
+    bash("timeout 10 git push -f"),
+    bash("nice -n 5 git clean -fd"),
+    bash("xargs -n 1 git branch -D"),
+    bash("sleep 1 & git reset --hard"),
+    bash("(git reset --hard)"),
+    bash("{ git reset --hard; }"),
+    bash("if true; then git reset --hard; fi"),
+    bash("! git push --force"),
+    // Nested interpreters
+    bash('bash -c "git reset --hard"'),
+    bash("sh -lc 'git push --force'"),
+    bash('zsh -c "rm -rf src"'),
+    bash(`bash -c "sudo sh -c 'git reset --hard'"`),
+    bash('eval "git reset --hard"'),
+    bash("env -S 'git reset --hard'"),
+    bash('cmd /c "git clean -fdx"'),
+    bash("cmd.exe /C git reset --hard"),
+    bash('pwsh -Command "git reset --hard"'),
+    bash('powershell -NoProfile -ExecutionPolicy Bypass -c "Remove-Item -Recurse -Force .git"'),
+    bash(`pwsh -EncodedCommand ${encoded}`),
+    bash('powershell "git stash clear"'),
+    // Command and process substitution
+    bash("echo $(cat .env)"),
+    bash("export $(cat .env | xargs)"),
+    bash("echo `cat .env`"),
+    bash("x=$(git reset --hard)"),
+    bash("diff <(cat .env) .env.example"),
+    bash('git commit -m "fix `git reset --hard`"'),
+    // Heredocs fed to a shell, unquoted heredoc substitutions, and the heredoc command line itself
+    bash("bash <<'EOF'\ngit reset --hard\nEOF"),
+    bash("sudo sh -s <<EOF\nrm -rf /\nEOF"),
+    bash("cat <<EOF > notes.md\n$(cat .env)\nEOF"),
+    bash("cat <<'EOF' > package-lock.json\n{}\nEOF"),
+    // Sourcing real .env files
+    bash("source .env"),
+    bash(". ./.env"),
+    bash(". .env.local"),
+    // Home/cwd variables and trailing wildcards on critical delete targets
+    bash("rm -rf src/*"),
+    bash("rm -rf $HOME"),
+    bash('rm -rf "${HOME}"'),
+    bash("rm -rf ~/*"),
+    bash("rm -rf /*"),
+    bash("rm -rf .git/*"),
+    bash("rm -rf $PWD"),
+    // Shell writes into lockfiles and real .env files
+    bash("echo x > package-lock.json"),
+    bash("echo '{}' >> yarn.lock"),
+    bash("cat a | tee pnpm-lock.yaml"),
+    bash("sed -i 's/a/b/' package-lock.json"),
+    bash("cp backup.json package-lock.json"),
+    bash("echo SECRET=1 >> .env"),
+    bash("printf 'A=1' > .env.local"),
+    // PowerShell call operator, Invoke-Expression, script blocks, subexpressions, encoded commands
+    pwsh("& git reset --hard"),
+    pwsh("& 'C:\\Program Files\\Git\\cmd\\git.exe' push --force"),
+    pwsh('iex "git stash clear"'),
+    pwsh("Invoke-Expression 'git reset --hard'"),
+    pwsh("1 | ForEach-Object { git reset --hard }"),
+    pwsh("$x = @(git reset --hard)"),
+    pwsh("$x = $(Get-Content .env)"),
+    pwsh("Remove-Item -Recurse -Force $env:USERPROFILE"),
+    pwsh("Remove-Item -Recurse -Force C:\\"),
+    pwsh("Set-Content package-lock.json '{}'"),
+    pwsh("'A=1' | Out-File -FilePath .env.local"),
+    pwsh(". .\\.env"),
+    pwsh(`powershell -e ${encoded}`),
+  ];
+  for (const [tool_name, command] of blockedCases) {
+    assert.equal(
+      evaluatePreTool({ tool_name, tool_input: { command } }).blocked,
+      true,
+      `Expected ${tool_name} command to be blocked: ${JSON.stringify(command)}`,
+    );
+  }
+
+  const allowedCases = [
+    bash('bash -c "npm test"'),
+    bash("sh -c 'git status'"),
+    bash("cmd /c npm run build"),
+    bash("sudo npm install -g pnpm"),
+    bash("echo $(git rev-parse HEAD)"),
+    bash("npm version $(node -p 1)"),
+    bash("source .venv/bin/activate"),
+    bash(". ~/.bashrc"),
+    bash("rm -rf dist"),
+    bash("rm -rf node_modules/*"),
+    bash("rm -rf src/old-feature"),
+    bash("rm -rf $HOME/.cache/foo"),
+    bash("npm ls > deps.txt"),
+    bash("npm test 2>&1 | tail -5"),
+    bash("npm test &> out.log"),
+    bash("cp package-lock.json /tmp/lock.bak"),
+    bash("cat package-lock.json | jq ."),
+    bash('node -e "const f = (x) => x"'),
+    bash("echo 'git reset --hard'"),
+    bash("echo '$(cat .env)'"),
+    bash("git log --format='%H %s' | head"),
+    // Heredoc bodies that are data (commit messages, generated files) are not executed
+    bash("git commit -F - <<'EOF'\nfix: block `git stash drop` and $(cat .env)\ngit reset --hard is blocked\nEOF"),
+    bash("git commit -m \"$(cat <<'EOF'\nfix: mention `git reset --hard`\nEOF\n)\""),
+    bash("cat > notes.md <<'EOF'\necho x > package-lock.json\nrm -rf /\nEOF\nnpm test"),
+    bash("cat <<< 'git reset --hard'"),
+    bash("time npm test"),
+    bash("nohup npm run dev"),
+    bash("xargs -n1 echo"),
+    pwsh('Write-Host "a`nb"'),
+    pwsh("Get-ChildItem | ForEach-Object { $_.Name }"),
+    pwsh("& npm test"),
+    pwsh('pwsh -Command "Get-ChildItem"'),
+    pwsh("$h = @{ a = 1 }"),
+    pwsh("Set-Content notes.txt 'hi'"),
+    pwsh("pwsh -File ./build.ps1"),
+    pwsh("powershell -ExecutionPolicy Bypass -File .\\scripts\\x.ps1"),
+  ];
+  for (const [tool_name, command] of allowedCases) {
+    const result = evaluatePreTool({ tool_name, tool_input: { command } });
+    assert.equal(
+      result.blocked,
+      false,
+      `Expected ${tool_name} command to be allowed: ${JSON.stringify(command)} (${result.reasons.join(" ")})`,
+    );
+  }
+
+  // Wrappers resolve to the command that actually runs
+  assert.ok(expandShellCommand('sudo bash -c "git status"').segments.includes("git status"));
+
+  // Over-nested commands fail closed instead of going uninspected
+  const deep = "$(".repeat(8) + "git status" + ")".repeat(8);
+  assert.equal(expandShellCommand(`echo ${deep}`).tooDeep, true);
+  const deepResult = evaluatePreTool({ tool_name: "Bash", tool_input: { command: `echo ${deep}` } });
+  assert.equal(deepResult.blocked, true);
+  assert.match(deepResult.reasons.join("\n"), /nested more than/);
 });
 
 test("pre-tool-guard applies shell checks to the PowerShell tool and settings wire PowerShell + permissions.deny", () => {

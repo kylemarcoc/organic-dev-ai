@@ -3,12 +3,15 @@
  * Claude Code PreToolUse Guardrail Hook
  *
  * Deterministically blocks high-risk operations before execution:
- * - Shell checks apply to both the `Bash` and `PowerShell` tools
+ * - Shell checks apply to both the `Bash` and `PowerShell` tools, after unwrapping prefixes (`sudo`, `env`, `nohup`,
+ *   `xargs`, full paths), nested interpreters (`bash -c`, `pwsh -Command`/`-EncodedCommand`, `cmd /c`, `eval`, `iex`),
+ *   and command substitutions (`$(...)`, backticks, `<(...)`, PowerShell script blocks); over-nested commands fail closed
  * - Reading, grepping, editing, or staging real `.env` files (allows `.env.example`, `.env.sample`, `.env.template`)
  * - Destructive git commands (`reset --hard`, `push --force`/`-f`/`--force-with-lease`/`+refspec`/`--delete`/`:refspec`/`--mirror`,
  *   `checkout --`/`.`/`-f`, `switch --discard-changes`/`-f`, `restore`, `clean -f`, `branch -D`/`-d -f`,
  *   `stash drop`/`clear`, `--no-verify`)
- * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`)
+ * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`), including shell
+ *   writes (`>`, `tee`, `sed -i`, `Set-Content`, copy/move onto them); shell writes to real `.env` files
  * - Unapproved package publishing (`npm`/`pnpm`/`yarn`/`bun publish` without `--dry-run`) and catastrophic recursive deletes
  *
  * Exit codes:
@@ -93,7 +96,20 @@ function isBlockedEnvGlob(globPattern) {
  * @returns {string}
  */
 function normalizeDeleteTarget(rawTarget) {
-  const cleaned = rawTarget.replace(/^["']|["']$/g, "").replace(/\\/g, "/").trim();
+  const cleaned = rawTarget
+    .replace(/^["']|["']$/g, "")
+    .replace(/\\/g, "/")
+    .trim()
+    // `$HOME`, `${HOME}`, `$env:USERPROFILE`, `%USERPROFILE%` -> `~`; `$PWD`, `$(pwd)`, `%CD%` -> `.`
+    .replace(/^(?:\$HOME|\$\{HOME\}|\$env:(?:HOME|USERPROFILE)|%USERPROFILE%|%HOMEPATH%)(?=\/|$)/i, "~")
+    .replace(/^(?:\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`|%CD%)(?=\/|$)/i, ".")
+    // Windows drive roots (`C:\\`, `C:/`) -> `/`
+    .replace(/^[A-Za-z]:(?=\/|$)/, "")
+    // Trailing wildcards (`src/*`, `/*`, `~/*`) target everything inside the directory
+    .replace(/\/\*+$/, "/");
+  if (cleaned === "") {
+    return "/";
+  }
   if (CRITICAL_DELETE_TARGETS.has(cleaned)) {
     return cleaned;
   }
@@ -181,6 +197,13 @@ function splitShellSegments(command) {
       continue;
     }
 
+    // A lone `&` backgrounds a command (Bash) or is the call operator (PowerShell); keep `2>&1` / `&>` redirections.
+    if (ch === "&" && next !== ">" && command[i - 1] !== ">" && command[i - 1] !== "<") {
+      if (current.trim()) segments.push(current.trim());
+      current = "";
+      continue;
+    }
+
     current += ch;
   }
 
@@ -197,6 +220,360 @@ function splitShellSegments(command) {
  */
 function stripLeadingEnvAssignments(segment) {
   return segment.replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+)+/, "").trim();
+}
+
+/** Maximum depth of nested `-c`/`eval`/substitution scripts inspected before failing closed. */
+const MAX_SHELL_NESTING = 5;
+
+/**
+ * Tokenizes a shell segment, keeping quoted strings (with escaped quotes) intact.
+ * @param {string} segment
+ * @returns {string[]}
+ */
+function tokenizeShell(segment) {
+  return segment.match(/"(?:\\.|[^"\\])*"|'[^']*'|\S+/g) ?? [];
+}
+
+/**
+ * Removes one layer of matching outer quotes and unescapes `\"` inside double quotes.
+ * @param {string} token
+ * @returns {string}
+ */
+function unquoteScript(token) {
+  if (/^"[\s\S]*"$/.test(token) && token.length >= 2) {
+    return token.slice(1, -1).replace(/\\(["\\$`])/g, "$1");
+  }
+  if (/^'[\s\S]*'$/.test(token) && token.length >= 2) {
+    return token.slice(1, -1);
+  }
+  return token;
+}
+
+/**
+ * Normalizes a command word: strips quotes, directories (`/usr/bin/git`, `C:\...\git.exe`),
+ * a leading alias-bypass backslash (`\rm`), and Windows executable extensions.
+ * @param {string} token
+ * @returns {string}
+ */
+function commandBasename(token) {
+  const cleaned = unquoteScript(token).replace(/\\/g, "/");
+  if (cleaned === "." || cleaned === "..") return cleaned;
+  const base = cleaned.includes("/") ? cleaned.slice(cleaned.lastIndexOf("/") + 1) : cleaned;
+  return (base || cleaned).replace(/\.(?:exe|cmd|bat|com)$/i, "");
+}
+
+/** Wrapper commands that run another command, mapped to their options that consume a value. */
+const WRAPPER_ARG_OPTIONS = new Map([
+  ["sudo", new Set(["-u", "-g", "-h", "-p", "-C", "-D", "-r", "-t", "-U", "-T"])],
+  ["doas", new Set(["-u", "-C"])],
+  ["env", new Set(["-u", "-C", "--unset", "--chdir"])],
+  ["command", new Set()],
+  ["builtin", new Set()],
+  ["exec", new Set(["-a"])],
+  ["nohup", new Set()],
+  ["time", new Set(["-f", "-o"])],
+  ["nice", new Set(["-n", "--adjustment"])],
+  ["ionice", new Set(["-c", "-n", "-p"])],
+  ["stdbuf", new Set(["-i", "-o", "-e"])],
+  ["timeout", new Set(["-s", "-k", "--signal", "--kill-after"])],
+  ["xargs", new Set(["-I", "-n", "-P", "-d", "-L", "-a", "-E", "-s", "--max-args", "--max-procs", "--delimiter", "--arg-file"])],
+]);
+const POSIX_SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "ash", "fish"]);
+const POWERSHELL_HOSTS = new Set(["pwsh", "powershell"]);
+const PWSH_ARG_OPTIONS = [
+  "executionpolicy",
+  "workingdirectory",
+  "windowstyle",
+  "outputformat",
+  "inputformat",
+  "configurationname",
+  "version",
+  "psconsolefile",
+  "custompipename",
+  "settingsfile",
+];
+const PWSH_ARG_ALIASES = new Set(["ep", "ex", "wd", "w", "o", "of", "if", "v"]);
+
+/**
+ * Joins the remaining tokens of an interpreter invocation into the script it will run.
+ * @param {string[]} tokens
+ * @returns {string}
+ */
+function scriptFromTokens(tokens) {
+  return tokens.length === 1 ? unquoteScript(tokens[0]) : tokens.map(unquoteScript).join(" ");
+}
+
+/**
+ * Extracts the script a PowerShell host (`pwsh`/`powershell`) is asked to run.
+ * @param {string[]} args
+ * @returns {string | null}
+ */
+function powershellScript(args) {
+  for (let i = 0; i < args.length; i += 1) {
+    const tok = args[i];
+    if (!/^[-/]/.test(tok)) {
+      // Windows PowerShell treats a leading positional argument as `-Command`.
+      return scriptFromTokens(args.slice(i));
+    }
+    const name = tok.slice(1).toLowerCase();
+    if (name === "e" || name === "ec" || (name.length >= 3 && "encodedcommand".startsWith(name))) {
+      const encoded = unquoteScript(args[i + 1] ?? "");
+      return Buffer.from(encoded, "base64").toString("utf16le");
+    }
+    if (name.length >= 1 && "command".startsWith(name)) {
+      return scriptFromTokens(args.slice(i + 1));
+    }
+    if (name.length >= 1 && "file".startsWith(name)) {
+      return null;
+    }
+    if (PWSH_ARG_ALIASES.has(name) || (name.length >= 3 && PWSH_ARG_OPTIONS.some((o) => o.startsWith(name)))) {
+      i += 1;
+    }
+  }
+  return null;
+}
+
+/**
+ * Peels wrappers off a shell segment so the guard checks the command that actually runs.
+ * Returns the innermost command plus any nested scripts (`bash -c`, `pwsh -Command`,
+ * `cmd /c`, `eval`, `Invoke-Expression`, `env -S`) to inspect recursively.
+ * @param {string} rawSegment
+ * @returns {{ segment: string, nested: string[] }}
+ */
+function unwrapShellSegment(rawSegment) {
+  const nested = [];
+  let segment = rawSegment.trim();
+
+  for (let guard = 0; guard < 16; guard += 1) {
+    const before = segment;
+    segment = stripLeadingEnvAssignments(segment)
+      .replace(/^(?:\(\s*|\{\s+|!\s+)+/, "")
+      .replace(/^(?:then|do|else|elif|if|while|until)\s+/i, "")
+      .trim();
+    while (
+      segment.endsWith(")") &&
+      (segment.match(/\)/g) ?? []).length > (segment.match(/\(/g) ?? []).length
+    ) {
+      segment = segment.slice(0, -1).trimEnd();
+    }
+
+    const tokens = tokenizeShell(segment);
+    if (tokens.length === 0) break;
+    const name = commandBasename(tokens[0]);
+    const lower = name.toLowerCase();
+    const args = tokens.slice(1);
+
+    if (WRAPPER_ARG_OPTIONS.has(lower)) {
+      const argOptions = WRAPPER_ARG_OPTIONS.get(lower);
+      let i = 0;
+      while (i < args.length) {
+        const tok = args[i];
+        if (tok === "--") {
+          i += 1;
+          break;
+        }
+        if (lower === "env" && (tok === "-S" || tok === "--split-string")) {
+          nested.push(unquoteScript(args[i + 1] ?? ""));
+          i = args.length;
+          break;
+        }
+        if (lower === "env" && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tok)) {
+          i += 1;
+          continue;
+        }
+        if (lower === "timeout" && !tok.startsWith("-")) {
+          // First positional argument is the duration.
+          i += 1;
+          break;
+        }
+        if (!tok.startsWith("-")) break;
+        i += argOptions.has(tok) ? 2 : 1;
+      }
+      const rest = args.slice(i);
+      if (rest.length === 0) {
+        segment = [name, ...args].join(" ");
+        break;
+      }
+      segment = rest.join(" ");
+      continue;
+    }
+
+    if (POSIX_SHELLS.has(lower)) {
+      const cIdx = args.findIndex((t) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(t));
+      if (cIdx !== -1 && args[cIdx + 1] !== undefined) {
+        nested.push(unquoteScript(args[cIdx + 1]));
+      }
+      segment = [name, ...args].join(" ");
+      break;
+    }
+
+    if (POWERSHELL_HOSTS.has(lower)) {
+      const script = powershellScript(args);
+      if (script) nested.push(script);
+      segment = [name, ...args].join(" ");
+      break;
+    }
+
+    if (lower === "cmd") {
+      const cIdx = args.findIndex((t) => /^\/[ck]$/i.test(t));
+      if (cIdx !== -1) nested.push(scriptFromTokens(args.slice(cIdx + 1)));
+      segment = [name, ...args].join(" ");
+      break;
+    }
+
+    if (lower === "eval" || lower === "invoke-expression" || lower === "iex") {
+      const scriptArgs = args.filter((t) => !/^-c(?:o(?:m(?:m(?:a(?:n(?:d)?)?)?)?)?)?$/i.test(t));
+      if (scriptArgs.length) nested.push(scriptFromTokens(scriptArgs));
+      segment = [name, ...args].join(" ");
+      break;
+    }
+
+    segment = [name, ...args].join(" ");
+    if (segment === before) break;
+  }
+
+  return { segment, nested };
+}
+
+/**
+ * Separates Bash heredoc bodies from the command text. A body fed to a shell interpreter
+ * (`bash <<EOF`, `sudo sh -s <<'EOF'`, `pwsh <<EOF`) is a script to inspect; any other body
+ * (`cat <<'EOF' > notes.md`, `git commit -F - <<'EOF'`) is data, where only unquoted
+ * heredocs can still run `$(...)` / backtick substitutions.
+ * @param {string} script
+ * @returns {{ text: string, bodies: { body: string, interpreter: boolean, quoted: boolean }[] }}
+ */
+function separateHeredocs(script) {
+  const lines = script.split(/\r?\n/);
+  const out = [];
+  const bodies = [];
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    out.push(line);
+    i += 1;
+    for (const m of line.matchAll(/(?<!<)<<(?!<)(-?)\s*(?:(['"])([^'"\s]+)\2|(\\?)([A-Za-z_][\w-]*))/g)) {
+      const stripTabs = m[1] === "-";
+      const delimiter = m[3] ?? m[5];
+      const body = [];
+      while (i < lines.length) {
+        const bodyLine = lines[i];
+        i += 1;
+        out.push("");
+        if ((stripTabs ? bodyLine.replace(/^\t+/, "") : bodyLine) === delimiter) break;
+        body.push(bodyLine);
+      }
+      const prefix = line.slice(0, m.index).split(/\$\(|`|\(/).pop() ?? "";
+      const feeder = unwrapShellSegment(splitShellSegments(prefix).pop() ?? "").segment;
+      const feederName = commandBasename(tokenizeShell(feeder)[0] ?? "").toLowerCase();
+      bodies.push({
+        body: body.join("\n"),
+        interpreter: POSIX_SHELLS.has(feederName) || POWERSHELL_HOSTS.has(feederName) || feederName === "cmd",
+        quoted: Boolean(m[2]) || m[4] === "\\",
+      });
+    }
+  }
+  return { text: out.join("\n"), bodies };
+}
+
+/**
+ * Extracts commands embedded via `$(...)`, `<(...)`, `>(...)`, backticks (Bash),
+ * and `@(...)` / `{ ... }` script blocks (PowerShell). Single-quoted text is literal.
+ * @param {string} text
+ * @param {"bash" | "powershell"} dialect
+ * @returns {string[]}
+ */
+function extractEmbeddedCommands(text, dialect) {
+  const found = [];
+  const escapeChar = dialect === "bash" ? "\\" : "`";
+  let quote = null;
+
+  const closingIndex = (start, open, close) => {
+    let depth = 0;
+    for (let j = start; j < text.length; j += 1) {
+      if (text[j] === open) depth += 1;
+      else if (text[j] === close) {
+        depth -= 1;
+        if (depth === 0) return j;
+      }
+    }
+    return text.length;
+  };
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (quote === "'") {
+      if (ch === "'") quote = null;
+      continue;
+    }
+    if (ch === escapeChar) {
+      i += 1;
+      continue;
+    }
+    if (ch === "'" && quote === null) {
+      quote = "'";
+      continue;
+    }
+    if (ch === '"') {
+      quote = quote === '"' ? null : '"';
+      continue;
+    }
+    const opensParen = text[i + 1] === "(" && ("$<>".includes(ch) || (dialect === "powershell" && ch === "@"));
+    if (opensParen) {
+      const end = closingIndex(i + 1, "(", ")");
+      found.push(text.slice(i + 2, end));
+      i = end;
+      continue;
+    }
+    if (dialect === "bash" && ch === "`") {
+      let end = i + 1;
+      while (end < text.length && text[end] !== "`") end += text[end] === "\\" ? 2 : 1;
+      found.push(text.slice(i + 1, end));
+      i = end;
+      continue;
+    }
+    if (dialect === "powershell" && ch === "{" && quote === null && text[i - 1] !== "$" && text[i - 1] !== "@") {
+      const end = closingIndex(i, "{", "}");
+      found.push(text.slice(i + 1, end));
+      i = end;
+    }
+  }
+  return found.filter((inner) => inner.trim());
+}
+
+/**
+ * Expands a shell command into every command segment it would run, including wrapped,
+ * nested-interpreter, and substituted commands.
+ * @param {string} command
+ * @param {"bash" | "powershell"} dialect
+ * @returns {{ segments: string[], tooDeep: boolean }}
+ */
+export function expandShellCommand(command, dialect = "bash") {
+  const result = { segments: [], tooDeep: false };
+  const visit = (script, depth) => {
+    if (depth > MAX_SHELL_NESTING) {
+      result.tooDeep = true;
+      return;
+    }
+    const { text, bodies } = dialect === "bash" ? separateHeredocs(script) : { text: script, bodies: [] };
+    for (const { body, interpreter, quoted } of bodies) {
+      if (interpreter) {
+        visit(body, depth + 1);
+      } else if (!quoted) {
+        for (const inner of extractEmbeddedCommands(body, dialect)) visit(inner, depth + 1);
+      }
+    }
+    for (const inner of extractEmbeddedCommands(text, dialect)) {
+      visit(inner, depth + 1);
+    }
+    for (const rawSegment of splitShellSegments(text)) {
+      const { segment, nested } = unwrapShellSegment(rawSegment);
+      if (segment) result.segments.push(segment);
+      for (const inner of nested) visit(inner, depth + 1);
+    }
+  };
+  visit(command, 0);
+  return result;
 }
 
 /** Pathspecs that target the whole working tree (`git checkout .` discards every unstaged change). */
@@ -426,7 +803,7 @@ function checkEnvReadSegment(segment) {
 
   // 3. File-reading, searching, or copying commands targeting a real `.env` file
   const match = segment.match(
-    /^(?:cat|type|head|tail|less|more|bat|nl|strings|sed|awk|grep|egrep|fgrep|rg|jq|cp|mv|Get-Content|gc|Select-String|sls|Copy-Item|Move-Item)\b\s+(.*)$/i,
+    /^(?:(?:cat|type|head|tail|less|more|bat|nl|strings|sed|awk|grep|egrep|fgrep|rg|jq|cp|mv|Get-Content|gc|Select-String|sls|Copy-Item|Move-Item|source)\b|\.(?=\s))\s+(.*)$/i,
   );
   if (!match) {
     return reasons;
@@ -441,6 +818,49 @@ function checkEnvReadSegment(segment) {
       );
       break;
     }
+  }
+  return reasons;
+}
+
+/**
+ * Checks whether a shell command writes into a lockfile or a real `.env` file
+ * (redirections, `tee`, in-place `sed`/`perl`, PowerShell content cmdlets, copy/move destinations).
+ * @param {string} segment
+ * @returns {string[]}
+ */
+function checkShellWriteSegment(segment) {
+  const targets = [];
+  for (const m of segment.matchAll(/(?:\d+|&)?>>?\|?\s*(?:"([^"]+)"|'([^']+)'|([^\s;|&<>()]+))/g)) {
+    targets.push(m[1] ?? m[2] ?? m[3] ?? "");
+  }
+
+  const tokens = tokenizeShell(segment);
+  const name = (tokens[0] ?? "").toLowerCase();
+  const args = tokens.slice(1);
+  const positional = args.filter((t) => !t.startsWith("-"));
+  if (/^(?:tee|tee-object|set-content|sc|add-content|ac|out-file|clear-content|clc|new-item|ni)$/.test(name)) {
+    targets.push(...positional);
+  } else if (
+    /^(?:sed|gsed|perl)$/.test(name) &&
+    args.some((t) => /^--in-place/.test(t) || /^-[a-zA-Z]*i/.test(t))
+  ) {
+    targets.push(...positional);
+  } else if (/^(?:cp|mv|copy|move|copy-item|cpi|move-item|mi|install)$/.test(name) && positional.length >= 2) {
+    targets.push(positional[positional.length - 1]);
+  }
+
+  const reasons = [];
+  const lockfile = targets.find((t) => isLockfilePath(t));
+  if (lockfile) {
+    reasons.push(
+      `[core-workflow.md] Blocked shell write to lockfile \`${lockfile.replace(/^["']|["']$/g, "")}\`. Update dependencies through your package manager (\`npm\`, \`pnpm\`, \`yarn\`, or \`bun\`) instead of hand-editing lockfiles.`,
+    );
+  }
+  const envFile = targets.find((t) => isBlockedEnvPath(t));
+  if (envFile) {
+    reasons.push(
+      `[security.md] Blocked shell write to real environment file \`${envFile.replace(/^["']|["']$/g, "")}\`. Ask the user to update local \`.env\` values; document new keys in \`.env.example\`.`,
+    );
   }
   return reasons;
 }
@@ -569,10 +989,16 @@ export function evaluatePreTool(payload, options = {}) {
 
   if (SHELL_TOOLS.has(toolName)) {
     const command = typeof toolInput.command === "string" ? toolInput.command : "";
-    for (const rawSegment of splitShellSegments(command)) {
-      const segment = stripLeadingEnvAssignments(rawSegment);
+    const { segments, tooDeep } = expandShellCommand(command, toolName === "PowerShell" ? "powershell" : "bash");
+    if (tooDeep) {
+      reasons.push(
+        `[core-workflow.md] Blocked shell command nested more than ${MAX_SHELL_NESTING} levels deep (\`-c\`/\`eval\`/substitution); run the inner command directly so it can be checked.`,
+      );
+    }
+    for (const segment of segments) {
       reasons.push(...checkGitSegment(segment));
       reasons.push(...checkEnvReadSegment(segment));
+      reasons.push(...checkShellWriteSegment(segment));
       reasons.push(...checkDangerousShellSegment(segment));
     }
   }
