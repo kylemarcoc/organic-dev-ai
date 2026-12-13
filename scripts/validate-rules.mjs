@@ -7,7 +7,8 @@
  * - `.claude/rules/*.md` stay within size budgets (10-100 lines) and have a top-level `#` heading
  * - `core-workflow.md` remains unscoped (no frontmatter)
  * - Scoped rules use valid YAML frontmatter with `paths:` (never `globs:`), double-quoted non-empty globs, and no duplicates
- * - `CLAUDE.md` Guardrail Index and `README.md` stay synchronized with `.claude/rules/*.md`
+ * - `.claude/skills/<name>/SKILL.md` files use valid Agent Skills / Claude Code frontmatter (`name` matching folder, `description`) within size budgets
+ * - `CLAUDE.md` indexes and `README.md` stay synchronized with `.claude/rules/*.md` and `.claude/skills/<name>/SKILL.md`
  * - `.claude/settings.json` has valid hook definitions and every referenced hook script exists on disk
  */
 
@@ -18,6 +19,25 @@ import { fileURLToPath } from "node:url";
 const CLAUDE_MD_MAX_LINES = 149;
 const RULE_MIN_LINES = 10;
 const RULE_MAX_LINES = 100;
+const SKILL_MIN_LINES = 15;
+const SKILL_MAX_LINES = 250;
+const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const SKILL_NAME_MAX_LEN = 64;
+const SKILL_DESC_MAX_LEN = 1024;
+const ALLOWED_SKILL_FRONTMATTER_KEYS = new Set([
+  "name",
+  "description",
+  "argument-hint",
+  "disable-model-invocation",
+  "user-invocable",
+  "allowed-tools",
+  "model",
+  "context",
+  "agent",
+  "license",
+  "compatibility",
+  "when_to_use",
+]);
 const UNSCOPED_RULES = new Set(["core-workflow.md"]);
 
 function splitLines(content) {
@@ -265,9 +285,223 @@ function validateTemplates(rootDir, readmeContent, errors) {
 }
 
 /**
+ * Strips matching single or double quotes from a YAML scalar string.
+ * @param {string} value
+ * @returns {string}
+ */
+function stripYamlQuotes(value) {
+  const trimmed = value.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+/**
+ * Validates YAML frontmatter of a `.claude/skills/<name>/SKILL.md` file.
+ * @param {string} relPath
+ * @param {string} dirName
+ * @param {string[]} lines
+ * @param {string[]} errors
+ */
+function validateSkillFrontmatter(relPath, dirName, lines, errors) {
+  if (lines[0]?.trim() !== "---") {
+    errors.push(`${relPath}:1 — Skill must begin with YAML frontmatter (\`---\`).`);
+    return;
+  }
+
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i].trim() === "---") {
+      endIdx = i;
+      break;
+    }
+  }
+
+  if (endIdx === -1) {
+    errors.push(`${relPath}:1 — Unterminated YAML frontmatter (missing closing \`---\`).`);
+    return;
+  }
+
+  const fmLines = lines.slice(1, endIdx);
+  /** @type {Map<string, string>} */
+  const fields = new Map();
+  let currentBlockKey = null;
+  let currentBlockParts = [];
+
+  const flushBlock = () => {
+    if (currentBlockKey !== null) {
+      fields.set(currentBlockKey, currentBlockParts.join(" ").trim());
+      currentBlockKey = null;
+      currentBlockParts = [];
+    }
+  };
+
+  for (let i = 0; i < fmLines.length; i += 1) {
+    const lineNum = i + 2;
+    const raw = fmLines[i];
+    const trimmed = raw.trim();
+
+    if (currentBlockKey !== null) {
+      if (!trimmed) {
+        continue;
+      }
+      if (/^\s+/.test(raw)) {
+        currentBlockParts.push(trimmed);
+        continue;
+      }
+      flushBlock();
+    }
+
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+
+    const keyMatch = raw.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+    if (!keyMatch) {
+      errors.push(`${relPath}:${lineNum} — Unexpected frontmatter line: \`${trimmed}\`.`);
+      continue;
+    }
+
+    const key = keyMatch[1];
+    const rest = keyMatch[2].trim();
+
+    if (!ALLOWED_SKILL_FRONTMATTER_KEYS.has(key)) {
+      errors.push(`${relPath}:${lineNum} — Unsupported skill frontmatter key \`${key}:\`.`);
+      continue;
+    }
+
+    if (fields.has(key)) {
+      errors.push(`${relPath}:${lineNum} — Duplicate frontmatter key \`${key}:\`.`);
+      continue;
+    }
+
+    if (rest === "" || /^[>|][+-]?$/.test(rest)) {
+      currentBlockKey = key;
+      currentBlockParts = [];
+      continue;
+    }
+
+    fields.set(key, stripYamlQuotes(rest));
+  }
+
+  flushBlock();
+
+  const nameVal = fields.get("name");
+  if (!nameVal) {
+    errors.push(`${relPath} — Missing required \`name:\` field in YAML frontmatter.`);
+  } else {
+    if (!SKILL_NAME_RE.test(nameVal) || nameVal.length > SKILL_NAME_MAX_LEN) {
+      errors.push(
+        `${relPath} — Skill \`name\` (\`${nameVal}\`) must be lowercase kebab-case (max ${SKILL_NAME_MAX_LEN} chars).`,
+      );
+    }
+    if (nameVal !== dirName) {
+      errors.push(
+        `${relPath} — Skill \`name\` (\`${nameVal}\`) must match parent directory name (\`${dirName}\`).`,
+      );
+    }
+  }
+
+  const descVal = fields.get("description");
+  if (!descVal) {
+    errors.push(`${relPath} — Missing required non-empty \`description:\` field in YAML frontmatter.`);
+  } else if (descVal.length > SKILL_DESC_MAX_LEN) {
+    errors.push(
+      `${relPath} — Skill \`description\` exceeds ${SKILL_DESC_MAX_LEN} characters (${descVal.length}).`,
+    );
+  }
+}
+
+/**
+ * Validates `.claude/skills/<name>/SKILL.md` files and their sync with CLAUDE.md / README.md.
+ * @param {string} rootDir
+ * @param {string} claudeContent
+ * @param {string} readmeContent
+ * @param {string[]} errors
+ * @returns {string[]}
+ */
+function validateSkills(rootDir, claudeContent, readmeContent, errors) {
+  const skillsDir = path.join(rootDir, ".claude", "skills");
+  const checkedSkills = [];
+  const diskSkillFiles = new Set();
+
+  if (fs.existsSync(skillsDir)) {
+    const entries = fs
+      .readdirSync(skillsDir, { withFileTypes: true })
+      .filter((d) => d.isDirectory())
+      .map((d) => d.name)
+      .sort();
+
+    for (const dirName of entries) {
+      const relPath = `.claude/skills/${dirName}/SKILL.md`;
+      const absPath = path.join(skillsDir, dirName, "SKILL.md");
+
+      if (!SKILL_NAME_RE.test(dirName) || dirName.length > SKILL_NAME_MAX_LEN) {
+        errors.push(
+          `.claude/skills/${dirName} — Skill directory name must be lowercase kebab-case (max ${SKILL_NAME_MAX_LEN} chars).`,
+        );
+      }
+
+      if (!fs.existsSync(absPath)) {
+        errors.push(`${relPath} — Missing required \`SKILL.md\` file.`);
+        continue;
+      }
+
+      diskSkillFiles.add(relPath);
+      checkedSkills.push(relPath);
+
+      const content = fs.readFileSync(absPath, "utf8");
+      const lines = splitLines(content);
+
+      if (lines.length < SKILL_MIN_LINES || lines.length > SKILL_MAX_LINES) {
+        errors.push(
+          `${relPath} — Line count (${lines.length}) must be between ${SKILL_MIN_LINES} and ${SKILL_MAX_LINES}.`,
+        );
+      }
+
+      if (!lines.some((l) => /^#\s+\S/.test(l))) {
+        errors.push(`${relPath} — Missing top-level \`# Heading\`.`);
+      }
+
+      validateSkillFrontmatter(relPath, dirName, lines, errors);
+
+      if (readmeContent && !readmeContent.includes(dirName)) {
+        errors.push(`README.md — Repository layout/guide does not list skill \`${dirName}\`.`);
+      }
+    }
+  }
+
+  if (claudeContent) {
+    const indexedSkills = new Set(
+      [...claudeContent.matchAll(/`(\.claude\/skills\/[A-Za-z0-9._-]+\/SKILL\.md)`/g)].map(
+        (m) => m[1],
+      ),
+    );
+
+    for (const skillRel of diskSkillFiles) {
+      if (!indexedSkills.has(skillRel)) {
+        errors.push(`CLAUDE.md — Reusable Skills index is missing \`${skillRel}\`.`);
+      }
+    }
+
+    for (const ref of indexedSkills) {
+      if (!diskSkillFiles.has(ref)) {
+        errors.push(`CLAUDE.md — Reusable Skills index references missing file \`${ref}\`.`);
+      }
+    }
+  }
+
+  return checkedSkills;
+}
+
+/**
  * Validates the entire guardrails kit repository rooted at `rootDir`.
  * @param {string} rootDir
- * @returns {{ ok: boolean, errors: string[], checkedRules: string[], checkedHooks: string[], checkedTemplates: string[] }}
+ * @returns {{ ok: boolean, errors: string[], checkedRules: string[], checkedSkills: string[], checkedHooks: string[], checkedTemplates: string[] }}
  */
 export function validateRepository(rootDir) {
   const errors = [];
@@ -372,16 +606,20 @@ export function validateRepository(rootDir) {
     }
   }
 
-  // 5. Validate .claude/settings.json and hook scripts
+  // 5. Validate optional reusable skills in .claude/skills/<name>/SKILL.md
+  const checkedSkills = validateSkills(rootDir, claudeContent, readmeContent, errors);
+
+  // 6. Validate .claude/settings.json and hook scripts
   const checkedHooks = validateSettingsJson(rootDir, errors);
 
-  // 6. Validate optional starter templates
+  // 7. Validate optional starter templates
   const checkedTemplates = validateTemplates(rootDir, readmeContent, errors);
 
   return {
     ok: errors.length === 0,
     errors,
     checkedRules,
+    checkedSkills,
     checkedHooks,
     checkedTemplates,
   };
@@ -410,7 +648,7 @@ if (isDirectExecution()) {
   }
 
   process.stdout.write(
-    `Rule-kit validation passed (${result.checkedRules.length} rule files, ${result.checkedHooks.length} hook scripts, ${result.checkedTemplates.length} templates verified).\n`,
+    `Rule-kit validation passed (${result.checkedRules.length} rule files, ${result.checkedSkills.length} skills, ${result.checkedHooks.length} hook scripts, ${result.checkedTemplates.length} templates verified).\n`,
   );
   process.exit(0);
 }

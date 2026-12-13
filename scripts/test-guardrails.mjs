@@ -535,6 +535,9 @@ test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
   assert.ok(result.checkedRules.length >= 7);
+  assert.ok(result.checkedSkills.length >= 2);
+  assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));
+  assert.ok(result.checkedSkills.includes(".claude/skills/add-feature/SKILL.md"));
   assert.ok(result.checkedHooks.length >= 3);
   assert.ok(result.checkedTemplates.length >= 2);
 });
@@ -609,4 +612,73 @@ test("validate-rules catches globs:, unquoted paths, index drift, CLAUDE.md bloa
   assert.match(combined, /must be a double-quoted non-empty glob string/);
   assert.match(combined, /Guardrail Index is missing `\.claude\/rules\/bad-rule\.md`/);
   assert.match(combined, /Referenced hook script does not exist/);
+});
+
+test("validate-rules validates .claude/skills/*/SKILL.md metadata and index sync", (t) => {
+  const dir = makeTempDir(t, "organic-skill-validator-");
+  fs.mkdirSync(path.join(dir, ".claude", "rules"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".claude", "hooks"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".claude", "skills", "Bad_Skill"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".claude", "skills", "missing-file"), { recursive: true });
+
+  fs.writeFileSync(
+    path.join(dir, "CLAUDE.md"),
+    [
+      "# Repo",
+      "| `.claude/rules/core-workflow.md` | Always | Core |",
+      "| `.claude/skills/ghost-skill/SKILL.md` | /ghost-skill | Missing |",
+    ].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(dir, "README.md"), "# README\ncore-workflow.md\n", "utf8");
+  fs.writeFileSync(
+    path.join(dir, ".claude", "rules", "core-workflow.md"),
+    ["# Core Workflow", ...Array.from({ length: 12 }, (_, i) => `- rule ${i}`)].join("\n"),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(dir, ".claude", "hooks", "ok.mjs"), "// hook\n", "utf8");
+  fs.writeFileSync(
+    path.join(dir, ".claude", "settings.json"),
+    JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "Bash",
+              hooks: [{ type: "command", command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/ok.mjs"' }],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+
+  // Skill with mismatched name, missing description, unknown key, and invalid directory name
+  fs.writeFileSync(
+    path.join(dir, ".claude", "skills", "Bad_Skill", "SKILL.md"),
+    [
+      "---",
+      "name: wrong-name",
+      "unknown-key: true",
+      "---",
+      "# Bad Skill",
+      ...Array.from({ length: 14 }, (_, i) => `- step ${i}`),
+    ].join("\n"),
+    "utf8",
+  );
+
+  const result = validateRepository(dir);
+  assert.equal(result.ok, false);
+  const combined = result.errors.join("\n");
+  assert.match(combined, /Skill directory name must be lowercase kebab-case/);
+  assert.match(combined, /Missing required `SKILL\.md` file/);
+  assert.match(combined, /Unsupported skill frontmatter key `unknown-key:`/);
+  assert.match(combined, /must match parent directory name/);
+  assert.match(combined, /Missing required non-empty `description:` field/);
+  assert.match(combined, /Reusable Skills index is missing `\.claude\/skills\/Bad_Skill\/SKILL\.md`/);
+  assert.match(combined, /Reusable Skills index references missing file `\.claude\/skills\/ghost-skill\/SKILL\.md`/);
+  assert.match(combined, /README\.md — Repository layout\/guide does not list skill `Bad_Skill`/);
 });

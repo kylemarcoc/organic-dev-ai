@@ -15,14 +15,17 @@ organic-dev-ai/
 │   │   ├── pre-tool-guard.mjs               # PreToolUse hard-block hook (git safety & .env protection)
 │   │   ├── post-edit-guard.mjs              # PostToolUse tiered static code guardrail hook
 │   │   └── post-edit-typecheck-lint.mjs     # PostToolUse auto-detecting local ESLint + tsc hook
-│   └── rules/
-│       ├── core-workflow.md                 # Always loaded (no paths frontmatter)
-│       ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
-│       ├── react-vite.md                    # Scoped to React components, hooks, Vite config
-│       ├── tanstack-query.md                # Scoped to React components, hooks, query/API modules
-│       ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
-│       ├── security.md                      # Scoped to app code, HTML, config, deps, env
-│       └── testing.md                       # Scoped to Vitest & Playwright test files
+│   ├── rules/
+│   │   ├── core-workflow.md                 # Always loaded (no paths frontmatter)
+│   │   ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
+│   │   ├── react-vite.md                    # Scoped to React components, hooks, Vite config
+│   │   ├── tanstack-query.md                # Scoped to React components, hooks, query/API modules
+│   │   ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
+│   │   ├── security.md                      # Scoped to app code, HTML, config, deps, env
+│   │   └── testing.md                       # Scoped to Vitest & Playwright test files
+│   └── skills/
+│       ├── scaffold-react-app/SKILL.md      # /scaffold-react-app greenfield React + Vite setup workflow
+│       └── add-feature/SKILL.md             # /add-feature vertical-slice feature implementation workflow
 ├── templates/
 │   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y)
 │   └── tsconfig.strict.json                 # Strict TypeScript compiler baseline for Vite + React
@@ -36,7 +39,8 @@ organic-dev-ai/
 1. **`CLAUDE.md`** at the repository root loads automatically at session start.
 2. **Unscoped rules** (`.claude/rules/core-workflow.md`) have no `paths:` YAML frontmatter, so Claude Code loads them in every session.
 3. **Path-scoped rules** declare a `paths:` YAML frontmatter array and load automatically whenever Claude Code works on matching files.
-4. **Deterministic hooks** (`.claude/settings.json` + `.claude/hooks/*.mjs`) run automatically via Node.js on `PreToolUse` and `PostToolUse` events—no `npm install` required in target repos.
+4. **Reusable skills** (`.claude/skills/<name>/SKILL.md`) use progressive disclosure—Claude Code loads only their `name` and `description` at startup and pulls in full workflow instructions on demand or when invoked via `/<name>`.
+5. **Deterministic hooks** (`.claude/settings.json` + `.claude/hooks/*.mjs`) run automatically via Node.js on `PreToolUse` and `PostToolUse` events—no `npm install` required in target repos.
 
 > **Important:** Claude Code matches scoped rules using the `paths:` frontmatter key (keys like `globs:` are ignored). All `paths:` patterns in this repo are directory-agnostic (`**/*.tsx`, `**/*.test.*`, etc.) so they work in both single-package repos and monorepos.
 
@@ -57,9 +61,16 @@ Markdown rules guide engineering judgment, while hooks enforce mechanical invari
   // guardrail-ignore no-unsafe-dom-sink: sanitized with DOMPurify allowlist
   ```
 
+## Reusable Skills
+
+Project-local workflows live in `.claude/skills/<name>/SKILL.md` and can be triggered naturally or via slash commands:
+
+- **`/scaffold-react-app [app-name] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`) — Scaffolds a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Vitest/Playwright app wired with `organic-dev-ai` guardrails and strict ESLint/TS configs.
+- **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, plans a cohesive vertical-slice feature (schemas, `queryOptions` factories, mutations, accessible UI, Vitest + Playwright tests), wires it with minimal diffs, and runs verification gates.
+
 ## Adopting Into a Project
 
-1. Copy `.claude/` (includes both `.claude/rules/` and deterministic `.claude/hooks/` + `.claude/settings.json`) into the root of your target repository. *(If you only want Markdown rules without hooks, copy `.claude/rules/` only.)*
+1. Copy `.claude/` (includes `.claude/rules/`, `.claude/skills/`, and deterministic `.claude/hooks/` + `.claude/settings.json`) into the root of your target repository. *(If you only want Markdown rules without hooks, copy `.claude/rules/` only.)*
 2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index and Deterministic Hooks sections into your existing `CLAUDE.md`).
 3. *(Optional, recommended for full AST + type determinism)* Copy `templates/eslint.config.mjs` (and merge/copy `templates/tsconfig.strict.json` into `tsconfig.json`) into your target project, then install the ESLint devDependencies:
    ```bash
@@ -80,4 +91,5 @@ Markdown rules guide engineering judgment, while hooks enforce mechanical invari
 
 - **Milestone 1 (Complete):** Core Markdown guardrails (`CLAUDE.md` + `.claude/rules/*.md`).
 - **Milestone 2 (Complete):** Deterministic `.claude/settings.json` hooks (`.claude/hooks/*.mjs`) and rule-kit validator (`scripts/validate-rules.mjs`).
-- **Next Milestones:** Reusable Claude Code skills and specialized subagents.
+- **Milestone 3 (Complete):** Reusable Claude Code skills (`.claude/skills/scaffold-react-app` and `.claude/skills/add-feature`).
+- **Next Milestones:** Specialized subagents.
