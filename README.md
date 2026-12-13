@@ -8,14 +8,26 @@ A clean, adoptable **Claude Code** guardrails kit targeting **React + Vite + Typ
 organic-dev-ai/
 ├── CLAUDE.md                                # Concise session entry point & guardrail index
 ├── README.md                                # Adoption and customization guide
-└── .claude/
-    └── rules/
-        ├── core-workflow.md                 # Always loaded (no paths frontmatter)
-        ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
-        ├── react-vite.md                    # Scoped to React components, hooks, Vite config
-        ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
-        ├── security.md                      # Scoped to app code, HTML, config, deps, env
-        └── testing.md                       # Scoped to Vitest & Playwright test files
+├── package.json                             # Zero-dependency scripts (validate, test, check)
+├── .claude/
+│   ├── settings.json                        # Cross-platform Claude Code hook wiring
+│   ├── hooks/
+│   │   ├── pre-tool-guard.mjs               # PreToolUse hard-block hook (git safety & .env protection)
+│   │   ├── post-edit-guard.mjs              # PostToolUse tiered static code guardrail hook
+│   │   └── post-edit-typecheck-lint.mjs     # PostToolUse auto-detecting local ESLint + tsc hook
+│   └── rules/
+│       ├── core-workflow.md                 # Always loaded (no paths frontmatter)
+│       ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
+│       ├── react-vite.md                    # Scoped to React components, hooks, Vite config
+│       ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
+│       ├── security.md                      # Scoped to app code, HTML, config, deps, env
+│       └── testing.md                       # Scoped to Vitest & Playwright test files
+├── templates/
+│   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y)
+│   └── tsconfig.strict.json                 # Strict TypeScript compiler baseline for Vite + React
+└── scripts/
+    ├── validate-rules.mjs                   # Deterministic validator for this rule kit
+    └── test-guardrails.mjs                  # node:test suite for hooks and validator
 ```
 
 ## How Claude Code Loads These Guardrails
@@ -23,23 +35,48 @@ organic-dev-ai/
 1. **`CLAUDE.md`** at the repository root loads automatically at session start.
 2. **Unscoped rules** (`.claude/rules/core-workflow.md`) have no `paths:` YAML frontmatter, so Claude Code loads them in every session.
 3. **Path-scoped rules** declare a `paths:` YAML frontmatter array and load automatically whenever Claude Code works on matching files.
+4. **Deterministic hooks** (`.claude/settings.json` + `.claude/hooks/*.mjs`) run automatically via Node.js on `PreToolUse` and `PostToolUse` events—no `npm install` required in target repos.
 
 > **Important:** Claude Code matches scoped rules using the `paths:` frontmatter key (keys like `globs:` are ignored). All `paths:` patterns in this repo are directory-agnostic (`**/*.tsx`, `**/*.test.*`, etc.) so they work in both single-package repos and monorepos.
 
+## Deterministic Hooks
+
+Markdown rules guide engineering judgment, while hooks enforce mechanical invariants deterministically:
+
+- **`PreToolUse` (`.claude/hooks/pre-tool-guard.mjs`)** — Hard-blocks (`exit 2`) destructive git commands (`reset --hard`, `push --force`/`-f`, `checkout --`, `clean -f`, `branch -D`) and reading, editing, or staging real `.env` files (while allowing `.env.example`, `.env.sample`, and `.env.template`).
+- **`PostToolUse` (`.claude/hooks/post-edit-guard.mjs`)** — Runs tiered static checks after `Edit`, `Write`, or `MultiEdit`:
+  - **Tier 1 (Hard Block, `exit 2`)**: Hardcoded secrets/private keys, unsafe DOM/code sinks (`dangerouslySetInnerHTML` without `DOMPurify.sanitize`, `innerHTML`, `outerHTML`, `document.write`, `eval`, `new Function`), `javascript:` URLs, `@ts-ignore`, `eslint-disable` comments targeting `react-hooks/*`, `async` `useEffect`/`useLayoutEffect` callbacks, and Playwright `waitForTimeout(...)`.
+  - **Tier 2 (Structured Warning, `exit 0` + `additionalContext`)**: Explicit `any`, empty `catch` blocks, `target="_blank"` missing `noopener`, dynamic Tailwind template class fragments, CSS `!important`, and `setTimeout` test sleeps.
+- **`PostToolUse` (`.claude/hooks/post-edit-typecheck-lint.mjs`)** — Auto-detects the target project's local `eslint` and `tsc` (`tsconfig.json`) binaries (walking upward for monorepo support):
+  - Hard-blocks (`exit 2`) on ESLint errors and `tsc --noEmit` type errors, enforcing Rules of Hooks, `exhaustive-deps`, `jsx-a11y`, `no-floating-promises`, `import type`, and strict typing deterministically.
+  - Emits non-blocking warnings (`exit 0` + `additionalContext`) for lint warnings or broken local tool configs, and skips silently when ESLint/TypeScript are not installed.
+  - Set `GUARDRAIL_SKIP_LINT=1` or `GUARDRAIL_SKIP_TYPECHECK=1` to opt out in large monorepos.
+- **Inline Escape Hatch**: For legitimate exceptions, add a reason-bearing comment on the same or preceding line:
+  ```ts
+  // guardrail-ignore no-unsafe-dom-sink: sanitized with DOMPurify allowlist
+  ```
+
 ## Adopting Into a Project
 
-1. Copy `.claude/rules/` into the root of your target repository.
-2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index section into your existing `CLAUDE.md`).
-3. Add project-specific commands (dev, build, lint, test) to your target repo's `CLAUDE.md`.
-4. Keep personal, non-shared instructions in `CLAUDE.local.md` (gitignored).
+1. Copy `.claude/` (includes both `.claude/rules/` and deterministic `.claude/hooks/` + `.claude/settings.json`) into the root of your target repository. *(If you only want Markdown rules without hooks, copy `.claude/rules/` only.)*
+2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index and Deterministic Hooks sections into your existing `CLAUDE.md`).
+3. *(Optional, recommended for full AST + type determinism)* Copy `templates/eslint.config.mjs` (and merge/copy `templates/tsconfig.strict.json` into `tsconfig.json`) into your target project, then install the ESLint devDependencies:
+   ```bash
+   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y
+   ```
+   Once installed, `.claude/hooks/post-edit-typecheck-lint.mjs` automatically detects and enforces them after every edit.
+4. Add project-specific commands (dev, build, lint, test) to your target repo's `CLAUDE.md`.
+5. Keep personal, non-shared instructions in `CLAUDE.local.md` and personal hook overrides in `.claude/settings.local.json` (both gitignored).
 
-## Customizing
+## Customizing & Validating This Kit
 
 - **Adjust scope:** Edit the `paths:` list in any `.claude/rules/*.md` file to narrow or widen where it triggers (for example, prefixing with `apps/web/` in a polyglot monorepo).
 - **Keep rules sharp:** Aim for ~40–100 lines per rule file and < 150 lines in `CLAUDE.md` so Claude Code follows every constraint reliably.
+- **Validate locally:** Run `npm run check` (or `node scripts/validate-rules.mjs` and `node --test scripts/test-guardrails.mjs`) to deterministically verify rule frontmatter, index sync, hook wiring, and hook behavior.
 - **Verify in Claude Code:** Open your repository in Claude Code and run `/memory` to confirm `CLAUDE.md` and `.claude/rules/*.md` are discovered.
 
 ## Roadmap
 
-- **Milestone 1 (Current):** Core Markdown guardrails (`CLAUDE.md` + `.claude/rules/*.md`).
-- **Next Milestones:** Optional `.claude/settings.json` hooks, reusable Claude Code skills, and specialized subagents.
+- **Milestone 1 (Complete):** Core Markdown guardrails (`CLAUDE.md` + `.claude/rules/*.md`).
+- **Milestone 2 (Complete):** Deterministic `.claude/settings.json` hooks (`.claude/hooks/*.mjs`) and rule-kit validator (`scripts/validate-rules.mjs`).
+- **Next Milestones:** Reusable Claude Code skills and specialized subagents.

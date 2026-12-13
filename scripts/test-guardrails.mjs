@@ -1,0 +1,563 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+import { evaluatePostEdit } from "../.claude/hooks/post-edit-guard.mjs";
+import {
+  evaluateStaticAnalysis,
+  isAnalyzableFile,
+} from "../.claude/hooks/post-edit-typecheck-lint.mjs";
+import { evaluatePreTool, isBlockedEnvPath } from "../.claude/hooks/pre-tool-guard.mjs";
+import { validateRepository } from "./validate-rules.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const REPO_ROOT = path.resolve(__dirname, "..");
+const PRE_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "pre-tool-guard.mjs");
+const POST_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "post-edit-guard.mjs");
+const STATIC_HOOK_PATH = path.join(REPO_ROOT, ".claude", "hooks", "post-edit-typecheck-lint.mjs");
+
+function runHookCli(scriptPath, payload, envOverrides = {}) {
+  return spawnSync(process.execPath, [scriptPath], {
+    input: JSON.stringify(payload),
+    encoding: "utf8",
+    env: { ...process.env, ...envOverrides },
+  });
+}
+
+function makeTempDir(t, prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+// ============================================================================
+// PreToolUse Guardrail Tests
+// ============================================================================
+
+test("pre-tool-guard blocks real .env files and allows safe templates", () => {
+  assert.equal(isBlockedEnvPath(".env"), true);
+  assert.equal(isBlockedEnvPath("apps/web/.env.local"), true);
+  assert.equal(isBlockedEnvPath("C:\\repo\\.env.production"), true);
+
+  assert.equal(isBlockedEnvPath(".env.example"), false);
+  assert.equal(isBlockedEnvPath("apps/web/.env.sample"), false);
+  assert.equal(isBlockedEnvPath(".env.template"), false);
+  assert.equal(isBlockedEnvPath("src/env.ts"), false);
+
+  const blockedRead = evaluatePreTool({
+    tool_name: "Read",
+    tool_input: { file_path: "apps/web/.env.local" },
+  });
+  assert.equal(blockedRead.blocked, true);
+
+  const allowedExample = evaluatePreTool({
+    tool_name: "Edit",
+    tool_input: { file_path: ".env.example" },
+  });
+  assert.equal(allowedExample.blocked, false);
+});
+
+test("pre-tool-guard blocks destructive git commands and .env shell access", () => {
+  const blockedCommands = [
+    "git reset --hard",
+    "git -C subrepo reset --hard HEAD~1",
+    "git push --force origin main",
+    "git push -f",
+    "git checkout -- src/App.tsx",
+    "git clean -fd",
+    "git branch -D feature/old",
+    "git add .env",
+    "git add .env.local",
+    "cat .env",
+    "Get-Content .env.production",
+    "echo ok && git push --force",
+  ];
+
+  for (const command of blockedCommands) {
+    const result = evaluatePreTool({ tool_name: "Bash", tool_input: { command } });
+    assert.equal(result.blocked, true, `Expected command to be blocked: ${command}`);
+  }
+
+  const allowedCommands = [
+    "git status",
+    "git push origin main",
+    "git push --force-with-lease origin feature",
+    "git branch -d merged-branch",
+    'git commit -m "docs: explain why git reset --hard is blocked"',
+    "git add .env.example",
+    "cat .env.example",
+  ];
+
+  for (const command of allowedCommands) {
+    const result = evaluatePreTool({ tool_name: "Bash", tool_input: { command } });
+    assert.equal(result.blocked, false, `Expected command to be allowed: ${command}`);
+  }
+});
+
+test("pre-tool-guard CLI exits 2 on block and 0 on allow", () => {
+  const blocked = runHookCli(PRE_HOOK_PATH, {
+    tool_name: "Bash",
+    tool_input: { command: "git reset --hard" },
+  });
+  assert.equal(blocked.status, 2);
+  assert.match(blocked.stderr, /git reset --hard/);
+
+  const allowed = runHookCli(PRE_HOOK_PATH, {
+    tool_name: "Bash",
+    tool_input: { command: "git status" },
+  });
+  assert.equal(allowed.status, 0);
+  assert.equal(allowed.stderr, "");
+});
+
+// ============================================================================
+// PostToolUse Guardrail Tests
+// ============================================================================
+
+test("post-edit-guard Tier 1 rules block high-confidence security and correctness issues", () => {
+  const fakeOpenAiKey = `const token = "${"sk-" + "a".repeat(24)}";`;
+  const fakePrivateKey = `const pem = "${"-----BEGIN " + "PRIVATE KEY-----"}";`;
+
+  assert.deepEqual(
+    evaluatePostEdit("src/config.ts", fakeOpenAiKey).blocking.map((f) => f.ruleId),
+    ["no-hardcoded-secrets"],
+  );
+  assert.deepEqual(
+    evaluatePostEdit(".env.example", fakePrivateKey).blocking.map((f) => f.ruleId),
+    ["no-hardcoded-secrets"],
+  );
+
+  const unsafeDom = [
+    "export function Banner({ html }: { html: string }) {",
+    "  return <div dangerouslySetInnerHTML={{ __html: html }} />;",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/Banner.tsx", unsafeDom).blocking.map((f) => f.ruleId),
+    ["no-unsafe-dom-sink"],
+  );
+
+  const sanitizedDom = [
+    "export function Banner({ html }: { html: string }) {",
+    "  const clean = DOMPurify.sanitize(html);",
+    "  return <div dangerouslySetInnerHTML={{ __html: clean }} />;",
+    "}",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/Banner.tsx", sanitizedDom).blocking.length, 0);
+
+  const evalAndJsUrl = [
+    'const link = <a href="javascript:alert(1)">Bad</a>;',
+    "eval('1 + 1');",
+    "// @ts-ignore",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/Bad.tsx", evalAndJsUrl).blocking.map((f) => f.ruleId),
+    ["no-javascript-url", "no-unsafe-dom-sink", "no-ts-ignore"],
+  );
+
+  // @ts-expect-error is allowed; waitForTimeout only triggers in test files.
+  assert.equal(
+    evaluatePostEdit("src/Good.ts", "// @ts-expect-error documented invariant\nconst x = 1;").blocking
+      .length,
+    0,
+  );
+  assert.deepEqual(
+    evaluatePostEdit("e2e/login.spec.ts", "await page.waitForTimeout(500);").blocking.map(
+      (f) => f.ruleId,
+    ),
+    ["no-wait-for-timeout"],
+  );
+  assert.equal(
+    evaluatePostEdit("src/helper.ts", "client.waitForTimeout(500);").blocking.length,
+    0,
+  );
+
+  // React hooks Tier 1 guardrails: no-disable-react-hooks & no-async-use-effect
+  const badReactHooks = [
+    "useEffect(async () => {",
+    "  await fetch('/api');",
+    "  // eslint-disable-next-line react-hooks/exhaustive-deps",
+    "}, []);",
+    "/* eslint-disable react-hooks/rules-of-hooks */",
+    "useLayoutEffect(async function sync() {});",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/Panel.tsx", badReactHooks).blocking.map((f) => f.ruleId),
+    [
+      "no-async-use-effect",
+      "no-disable-react-hooks",
+      "no-disable-react-hooks",
+      "no-async-use-effect",
+    ],
+  );
+
+  const validReactHooks = [
+    "const doc = 'eslint-disable-next-line react-hooks/exhaustive-deps';",
+    "useEffect(() => {",
+    "  async function load() { await fetch('/api'); }",
+    "  void load();",
+    "}, []);",
+    "// guardrail-ignore no-disable-react-hooks: intentional mount-only subscription",
+    "// eslint-disable-next-line react-hooks/exhaustive-deps",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/Panel.tsx", validReactHooks).blocking.length, 0);
+});
+
+test("post-edit-guard Tier 2 rules emit warnings without hard-blocking", () => {
+  const tsWithWarnings = [
+    "export function parse(input: any) {",
+    "  try {",
+    "    return JSON.parse(input);",
+    "  } catch (err) {",
+    "  }",
+    "}",
+    "// Comment mentioning : any should not trigger.",
+  ].join("\n");
+  const tsRes = evaluatePostEdit("src/parse.ts", tsWithWarnings);
+  assert.equal(tsRes.blocking.length, 0);
+  assert.deepEqual(
+    tsRes.warnings.map((f) => f.ruleId),
+    ["no-explicit-any", "no-empty-catch"],
+  );
+
+  const tsxWithWarnings = [
+    "export function Card({ status }: { status: string }) {",
+    '  return <a href="https://example.com" target="_blank" className={`text-${status}-600`}>Go</a>;',
+    "}",
+  ].join("\n");
+  const tsxRes = evaluatePostEdit("src/Card.tsx", tsxWithWarnings);
+  assert.equal(tsxRes.blocking.length, 0);
+  assert.deepEqual(
+    tsxRes.warnings.map((f) => f.ruleId),
+    ["no-unsafe-target-blank", "no-dynamic-tailwind-class"],
+  );
+
+  const safeBlank = '<a href="https://example.com" target="_blank" rel="noopener noreferrer">Ok</a>';
+  assert.equal(evaluatePostEdit("src/Safe.tsx", safeBlank).warnings.length, 0);
+
+  const cssRes = evaluatePostEdit(
+    "src/styles.css",
+    "/* !important in comment */\n.btn { color: red !important; }",
+  );
+  assert.deepEqual(
+    cssRes.warnings.map((f) => f.ruleId),
+    ["no-css-important"],
+  );
+
+  const testSleepRes = evaluatePostEdit(
+    "src/app.test.ts",
+    "await new Promise((resolve) => setTimeout(resolve, 200));",
+  );
+  assert.deepEqual(
+    testSleepRes.warnings.map((f) => f.ruleId),
+    ["no-test-sleep"],
+  );
+});
+
+test("post-edit-guard honors guardrail-ignore only when a reason is provided and skips hook files", () => {
+  const withReason = [
+    "// guardrail-ignore no-unsafe-dom-sink: sanitized upstream via DOMPurify",
+    "el.innerHTML = safeHtml;",
+  ].join("\n");
+  assert.equal(evaluatePostEdit("src/render.ts", withReason).blocking.length, 0);
+
+  const withoutReason = [
+    "// guardrail-ignore no-unsafe-dom-sink:",
+    "el.innerHTML = unsafeHtml;",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/render.ts", withoutReason).blocking.map((f) => f.ruleId),
+    ["no-unsafe-dom-sink"],
+  );
+
+  const skippedSelf = evaluatePostEdit(".claude/hooks/post-edit-guard.mjs", "eval('test');");
+  assert.equal(skippedSelf.skipped, true);
+});
+
+test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalContext on Tier 2", (t) => {
+  const dir = makeTempDir(t, "organic-post-hook-");
+
+  const blockFile = path.join(dir, "bad.ts");
+  fs.writeFileSync(blockFile, "// @ts-ignore\nexport const x = 1;\n", "utf8");
+  const blockRun = runHookCli(POST_HOOK_PATH, {
+    tool_name: "Write",
+    tool_input: { file_path: blockFile },
+  });
+  assert.equal(blockRun.status, 2);
+  assert.match(blockRun.stderr, /no-ts-ignore/);
+
+  const warnFile = path.join(dir, "warn.ts");
+  fs.writeFileSync(warnFile, "export const x: any = 1;\n", "utf8");
+  const warnRun = runHookCli(POST_HOOK_PATH, {
+    tool_name: "Edit",
+    tool_input: { file_path: warnFile },
+  });
+  assert.equal(warnRun.status, 0);
+  const parsed = JSON.parse(warnRun.stdout);
+  assert.equal(parsed.hookSpecificOutput.hookEventName, "PostToolUse");
+  assert.match(parsed.hookSpecificOutput.additionalContext, /no-explicit-any/);
+
+  const cleanFile = path.join(dir, "clean.ts");
+  fs.writeFileSync(cleanFile, "export const count: number = 42;\n", "utf8");
+  const cleanRun = runHookCli(POST_HOOK_PATH, {
+    tool_name: "Edit",
+    tool_input: { file_path: cleanFile },
+  });
+  assert.equal(cleanRun.status, 0);
+  assert.equal(cleanRun.stdout, "");
+  assert.equal(cleanRun.stderr, "");
+});
+
+// ============================================================================
+// PostToolUse Auto-Detecting Static-Analysis (ESLint + TypeScript) Tests
+// ============================================================================
+
+test("post-edit-typecheck-lint filters file paths and skips cleanly when no tools are installed", (t) => {
+  assert.equal(isAnalyzableFile("src/App.tsx"), true);
+  assert.equal(isAnalyzableFile("src/utils/format.ts"), true);
+  assert.equal(isAnalyzableFile("scripts/build.mjs"), true);
+
+  assert.equal(isAnalyzableFile("README.md"), false);
+  assert.equal(isAnalyzableFile("src/styles.css"), false);
+  assert.equal(isAnalyzableFile("templates/eslint.config.mjs"), false);
+  assert.equal(isAnalyzableFile(".claude/hooks/post-edit-guard.mjs"), false);
+  assert.equal(isAnalyzableFile("dist/bundle.js"), false);
+
+  const dir = makeTempDir(t, "organic-no-tools-");
+  const filePath = path.join(dir, "src", "App.tsx");
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(filePath, "export const App = () => null;\n", "utf8");
+
+  const evalResult = evaluateStaticAnalysis(filePath, { projectRoot: dir });
+  assert.equal(evalResult.skipped, true);
+  assert.deepEqual(evalResult.blocking, []);
+  assert.deepEqual(evalResult.warnings, []);
+
+  const cliRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Write", tool_input: { file_path: filePath } },
+    { CLAUDE_PROJECT_DIR: dir },
+  );
+  assert.equal(cliRun.status, 0);
+  assert.equal(cliRun.stdout, "");
+  assert.equal(cliRun.stderr, "");
+});
+
+test("post-edit-typecheck-lint auto-detects local eslint/tsc in nested workspaces and enforces exit codes", (t) => {
+  const repoDir = makeTempDir(t, "organic-static-");
+  const appDir = path.join(repoDir, "apps", "web");
+  const srcDir = path.join(appDir, "src");
+  const eslintBinDir = path.join(repoDir, "node_modules", "eslint", "bin");
+  const tscBinDir = path.join(repoDir, "node_modules", "typescript", "bin");
+
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(eslintBinDir, { recursive: true });
+  fs.mkdirSync(tscBinDir, { recursive: true });
+
+  fs.writeFileSync(path.join(appDir, "eslint.config.mjs"), "export default [];\n", "utf8");
+  fs.writeFileSync(path.join(appDir, "tsconfig.json"), '{"compilerOptions":{"strict":true}}\n', "utf8");
+
+  const targetFile = path.join(srcDir, "Widget.tsx");
+  fs.writeFileSync(targetFile, "export const Widget = () => <div />;\n", "utf8");
+
+  // Mock eslint binary whose behavior is driven by MOCK_ESLINT_MODE env var
+  const mockEslintScript = `
+    const mode = process.env.MOCK_ESLINT_MODE || "pass";
+    if (mode === "error") {
+      console.log("src/Widget.tsx\\n  1:10  error  Unexpected any  @typescript-eslint/no-explicit-any");
+      process.exit(1);
+    }
+    if (mode === "warn") {
+      console.log("src/Widget.tsx\\n  1:10  warning  Fast refresh only works when exporting components  react-refresh/only-export-components");
+      process.exit(0);
+    }
+    if (mode === "crash") {
+      console.error("Oops! Something went wrong in eslint.config.mjs");
+      process.exit(2);
+    }
+    process.exit(0);
+  `;
+  fs.writeFileSync(path.join(eslintBinDir, "eslint.js"), mockEslintScript, "utf8");
+
+  // Mock tsc binary whose behavior is driven by MOCK_TSC_MODE env var
+  const mockTscScript = `
+    const mode = process.env.MOCK_TSC_MODE || "pass";
+    if (mode === "error") {
+      console.log("src/Widget.tsx(1,14): error TS2322: Type 'string' is not assignable to type 'number'.");
+      process.exit(2);
+    }
+    process.exit(0);
+  `;
+  fs.writeFileSync(path.join(tscBinDir, "tsc"), mockTscScript, "utf8");
+
+  // 1. Clean run -> exit 0, no output
+  const cleanRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Edit", tool_input: { file_path: targetFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, MOCK_ESLINT_MODE: "pass", MOCK_TSC_MODE: "pass" },
+  );
+  assert.equal(cleanRun.status, 0);
+  assert.equal(cleanRun.stdout, "");
+  assert.equal(cleanRun.stderr, "");
+
+  // 2. ESLint error -> exit 2 (hard block) with stderr
+  const lintErrRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Edit", tool_input: { file_path: targetFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, MOCK_ESLINT_MODE: "error", MOCK_TSC_MODE: "pass" },
+  );
+  assert.equal(lintErrRun.status, 2);
+  assert.match(lintErrRun.stderr, /\[eslint\]/);
+  assert.match(lintErrRun.stderr, /no-explicit-any/);
+
+  // 3. ESLint warning only -> exit 0 with structured JSON additionalContext
+  const lintWarnRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Edit", tool_input: { file_path: targetFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, MOCK_ESLINT_MODE: "warn", MOCK_TSC_MODE: "pass" },
+  );
+  assert.equal(lintWarnRun.status, 0);
+  const warnPayload = JSON.parse(lintWarnRun.stdout);
+  assert.equal(warnPayload.hookSpecificOutput.hookEventName, "PostToolUse");
+  assert.match(warnPayload.hookSpecificOutput.additionalContext, /react-refresh/);
+
+  // 4. ESLint config crash (exit 2) -> fails open (exit 0) with warning context
+  const lintCrashRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Edit", tool_input: { file_path: targetFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, MOCK_ESLINT_MODE: "crash", MOCK_TSC_MODE: "pass" },
+  );
+  assert.equal(lintCrashRun.status, 0);
+  const crashPayload = JSON.parse(lintCrashRun.stdout);
+  assert.match(crashPayload.hookSpecificOutput.additionalContext, /exited with code 2/);
+
+  // 5. TypeScript error -> exit 2 (hard block) with stderr
+  const tscErrRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Write", tool_input: { file_path: targetFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, MOCK_ESLINT_MODE: "pass", MOCK_TSC_MODE: "error" },
+  );
+  assert.equal(tscErrRun.status, 2);
+  assert.match(tscErrRun.stderr, /\[tsc\]/);
+  assert.match(tscErrRun.stderr, /TS2322/);
+
+  // 6. Opt-out env vars skip cleanly
+  const skippedRun = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Write", tool_input: { file_path: targetFile } },
+    {
+      CLAUDE_PROJECT_DIR: repoDir,
+      MOCK_ESLINT_MODE: "error",
+      MOCK_TSC_MODE: "error",
+      GUARDRAIL_SKIP_LINT: "1",
+      GUARDRAIL_SKIP_TYPECHECK: "1",
+    },
+  );
+  assert.equal(skippedRun.status, 0);
+  assert.equal(skippedRun.stderr, "");
+});
+
+test("starter templates have valid syntax and strict compiler baseline", () => {
+  const eslintTemplate = path.join(REPO_ROOT, "templates", "eslint.config.mjs");
+  const syntaxCheck = spawnSync(process.execPath, ["--check", eslintTemplate], {
+    encoding: "utf8",
+  });
+  assert.equal(syntaxCheck.status, 0, `eslint.config.mjs syntax error: ${syntaxCheck.stderr}`);
+  const eslintContent = fs.readFileSync(eslintTemplate, "utf8");
+  assert.match(eslintContent, /\*\*\/\*\.\{js,jsx,ts,tsx\}/);
+
+  const tsconfigTemplate = path.join(REPO_ROOT, "templates", "tsconfig.strict.json");
+  const tsconfig = JSON.parse(fs.readFileSync(tsconfigTemplate, "utf8"));
+  assert.equal(tsconfig.compilerOptions.strict, true);
+  assert.equal(tsconfig.compilerOptions.noEmit, true);
+  assert.equal(tsconfig.compilerOptions.verbatimModuleSyntax, true);
+  assert.equal(tsconfig.compilerOptions.noUncheckedIndexedAccess, true);
+});
+
+// ============================================================================
+// Rule-Kit Validator Tests
+// ============================================================================
+
+test("validate-rules passes on the organic-dev-ai repository", () => {
+  const result = validateRepository(REPO_ROOT);
+  assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
+  assert.ok(result.checkedRules.length >= 6);
+  assert.ok(result.checkedHooks.length >= 3);
+  assert.ok(result.checkedTemplates.length >= 2);
+});
+
+test("validate-rules catches globs:, unquoted paths, index drift, CLAUDE.md bloat, and missing hooks", (t) => {
+  const dir = makeTempDir(t, "organic-validator-");
+  fs.mkdirSync(path.join(dir, ".claude", "rules"), { recursive: true });
+  fs.mkdirSync(path.join(dir, ".claude", "hooks"), { recursive: true });
+
+  // CLAUDE.md > 149 lines and missing rule index entry
+  const bloatedClaude = [
+    "# Repo",
+    "| `.claude/rules/core-workflow.md` | Always | Core |",
+    ...Array.from({ length: 155 }, (_, i) => `line ${i}`),
+  ].join("\n");
+  fs.writeFileSync(path.join(dir, "CLAUDE.md"), bloatedClaude, "utf8");
+  fs.writeFileSync(path.join(dir, "README.md"), "# README\ncore-workflow.md\n", "utf8");
+
+  // Valid unscoped core-workflow.md
+  fs.writeFileSync(
+    path.join(dir, ".claude", "rules", "core-workflow.md"),
+    ["# Core Workflow", ...Array.from({ length: 12 }, (_, i) => `- rule ${i}`)].join("\n"),
+    "utf8",
+  );
+
+  // Broken scoped rule using `globs:` and unquoted entries
+  fs.writeFileSync(
+    path.join(dir, ".claude", "rules", "bad-rule.md"),
+    [
+      "---",
+      "globs:",
+      "  - **/*.ts",
+      "paths:",
+      "  - **/*.tsx",
+      "---",
+      "# Bad Rule",
+      ...Array.from({ length: 8 }, (_, i) => `- item ${i}`),
+    ].join("\n"),
+    "utf8",
+  );
+
+  // settings.json pointing to non-existent hook script
+  fs.writeFileSync(
+    path.join(dir, ".claude", "settings.json"),
+    JSON.stringify(
+      {
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "Bash",
+              hooks: [
+                {
+                  type: "command",
+                  command: 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/missing-hook.mjs"',
+                },
+              ],
+            },
+          ],
+        },
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  );
+
+  const result = validateRepository(dir);
+  assert.equal(result.ok, false);
+  const combined = result.errors.join("\n");
+  assert.match(combined, /Exceeds 149-line limit/);
+  assert.match(combined, /Invalid frontmatter key `globs:`/);
+  assert.match(combined, /must be a double-quoted non-empty glob string/);
+  assert.match(combined, /Guardrail Index is missing `\.claude\/rules\/bad-rule\.md`/);
+  assert.match(combined, /Referenced hook script does not exist/);
+});

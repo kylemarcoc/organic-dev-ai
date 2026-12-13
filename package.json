@@ -1,0 +1,12 @@
+{
+  "name": "organic-dev-ai",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Reusable Claude Code guardrails kit (Markdown rules + deterministic hooks) for React + Vite + TypeScript + Tailwind CSS + Vitest/Playwright.",
+  "scripts": {
+    "validate": "node scripts/validate-rules.mjs",
+    "test": "node --test scripts/test-guardrails.mjs",
+    "check": "node scripts/validate-rules.mjs && node --test scripts/test-guardrails.mjs"
+  }
+}

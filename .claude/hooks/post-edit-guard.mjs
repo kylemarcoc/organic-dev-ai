@@ -1,0 +1,546 @@
+#!/usr/bin/env node
+/**
+ * Claude Code PostToolUse Static Code Guardrail Hook
+ *
+ * Runs fast, zero-dependency static checks on edited/written files mapped to `.claude/rules/*.md`.
+ *
+ * Tiered enforcement:
+ * - Tier 1 (block): High-confidence security/correctness violations -> exits 2 with feedback on stderr
+ * - Tier 2 (warn):  Softer heuristics -> exits 0 with structured JSON `hookSpecificOutput.additionalContext`
+ *
+ * Inline escape hatch (same or preceding line, non-empty reason required):
+ *   // guardrail-ignore <rule-id>: <reason>
+ *   /* guardrail-ignore <rule-id>: <reason> *\/
+ */
+
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const MAX_FILE_BYTES = 512 * 1024;
+
+const SKIPPED_PATH_SEGMENTS = [
+  /(?:^|\/)node_modules\//i,
+  /(?:^|\/)dist\//i,
+  /(?:^|\/)build\//i,
+  /(?:^|\/)\.git\//i,
+  /(?:^|\/)\.claude\/hooks\//i,
+];
+
+const JS_TS_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
+const TS_ONLY_RE = /\.(?:ts|tsx)$/i;
+const JSX_TSX_RE = /\.(?:tsx|jsx)$/i;
+const HTML_RE = /\.html$/i;
+const CSS_RE = /\.css$/i;
+const ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
+const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
+
+const SECRET_PATTERNS = [
+  /\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/,
+  /\bghp_[A-Za-z0-9]{30,}\b/,
+  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /\bAIza[0-9A-Za-z_-]{35}\b/,
+  /-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY-----/,
+];
+
+const DYNAMIC_TAILWIND_RE =
+  /`[^`]*\b(?:text|bg|border|p|px|py|pt|pr|pb|pl|m|mx|my|mt|mr|mb|ml|w|h|gap|grid-cols|col-span|ring|outline|from|via|to)-\$\{/;
+
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Checks whether a line or its preceding line carries a valid reason-bearing ignore directive.
+ * @param {string[]} lines
+ * @param {number} index
+ * @param {string} ruleId
+ * @returns {boolean}
+ */
+function hasValidIgnore(lines, index, ruleId) {
+  const directiveRe = new RegExp(`guardrail-ignore\\s+${escapeRegex(ruleId)}\\s*:(.*)$`);
+  for (const candidateIdx of [index, index - 1]) {
+    if (candidateIdx < 0 || candidateIdx >= lines.length) continue;
+    const match = lines[candidateIdx].match(directiveRe);
+    if (!match) continue;
+    const reason = match[1].replace(/\*\/\s*$/, "").replace(/-->\s*$/, "").trim();
+    if (reason.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Strips a trailing `// ...` comment outside quotes so comment prose does not trigger code checks.
+ * @param {string} line
+ * @returns {string}
+ */
+function stripInlineLineComment(line) {
+  let quote = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < line.length) {
+        i += 1;
+      } else if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "/" && line[i + 1] === "/") {
+      return line.slice(0, i);
+    }
+  }
+  return line;
+}
+
+/**
+ * Computes per-line block-comment state for C-style `/* ... *\/` and HTML `<!-- ... -->` comments.
+ * Returns lines with block comments masked out so code patterns skip commented blocks cleanly.
+ * @param {string[]} lines
+ * @param {boolean} isHtml
+ * @returns {string[]}
+ */
+function maskBlockComments(lines, isHtml) {
+  const openToken = isHtml ? "<!--" : "/*";
+  const closeToken = isHtml ? "-->" : "*/";
+  let inBlock = false;
+
+  return lines.map((line) => {
+    let result = "";
+    let i = 0;
+    while (i < line.length) {
+      if (inBlock) {
+        const closeIdx = line.indexOf(closeToken, i);
+        if (closeIdx === -1) {
+          break;
+        }
+        i = closeIdx + closeToken.length;
+        inBlock = false;
+        continue;
+      }
+      const openIdx = line.indexOf(openToken, i);
+      if (openIdx === -1) {
+        result += line.slice(i);
+        break;
+      }
+      result += line.slice(i, openIdx);
+      i = openIdx + openToken.length;
+      inBlock = true;
+    }
+    return result;
+  });
+}
+
+/**
+ * Checks whether a `target="_blank"` attribute on `lines[index]` is paired with `noopener`
+ * within the same HTML/JSX opening tag window.
+ * @param {string[]} maskedLines
+ * @param {number} index
+ * @returns {boolean}
+ */
+function hasNoopenerInTagWindow(maskedLines, index) {
+  const start = Math.max(0, index - 3);
+  const end = Math.min(maskedLines.length - 1, index + 3);
+  const windowText = maskedLines.slice(start, end + 1).join(" ");
+  const blankIdx = windowText.search(/target\s*=\s*["']_blank["']/);
+  if (blankIdx === -1) return true;
+
+  const tagStart = windowText.lastIndexOf("<", blankIdx);
+  const tagEnd = windowText.indexOf(">", blankIdx);
+  const tagSlice = windowText.slice(
+    tagStart === -1 ? 0 : tagStart,
+    tagEnd === -1 ? windowText.length : tagEnd + 1,
+  );
+  return /\bnoopener\b/i.test(tagSlice);
+}
+
+/**
+ * Evaluates a file's contents against tiered deterministic guardrails.
+ * @param {string} filePath
+ * @param {string} content
+ * @returns {{
+ *   skipped: boolean,
+ *   skipReason?: string,
+ *   blocking: Array<{ruleId: string, severity: "block", sourceRule: string, line: number, message: string, remediation: string}>,
+ *   warnings: Array<{ruleId: string, severity: "warn", sourceRule: string, line: number, message: string, remediation: string}>
+ * }}
+ */
+export function evaluatePostEdit(filePath, content) {
+  if (!filePath || typeof filePath !== "string" || typeof content !== "string") {
+    return { skipped: true, skipReason: "invalid-input", blocking: [], warnings: [] };
+  }
+
+  const normalized = filePath.replace(/\\/g, "/");
+  if (SKIPPED_PATH_SEGMENTS.some((re) => re.test(normalized))) {
+    return { skipped: true, skipReason: "excluded-path", blocking: [], warnings: [] };
+  }
+
+  const isJsTs = JS_TS_RE.test(normalized);
+  const isTsOnly = TS_ONLY_RE.test(normalized);
+  const isJsxTsx = JSX_TSX_RE.test(normalized);
+  const isHtml = HTML_RE.test(normalized);
+  const isCss = CSS_RE.test(normalized);
+  const isEnvTemplate = ENV_TEMPLATE_RE.test(normalized);
+  const isTestFile = isJsTs && TEST_FILE_RE.test(normalized);
+
+  if (!isJsTs && !isHtml && !isCss && !isEnvTemplate) {
+    return { skipped: true, skipReason: "unsupported-extension", blocking: [], warnings: [] };
+  }
+
+  const lines = content.split(/\r?\n/);
+  const maskedLines = maskBlockComments(lines, isHtml);
+
+  const blocking = [];
+  const warnings = [];
+
+  const record = (severity, ruleId, sourceRule, lineIndex, message, remediation) => {
+    if (hasValidIgnore(lines, lineIndex, ruleId)) {
+      return;
+    }
+    const finding = {
+      ruleId,
+      severity,
+      sourceRule,
+      line: lineIndex + 1,
+      message,
+      remediation,
+    };
+    if (severity === "block") {
+      blocking.push(finding);
+    } else {
+      warnings.push(finding);
+    }
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const blockFree = maskedLines[i];
+    const codeLine = isJsTs ? stripInlineLineComment(blockFree) : blockFree;
+
+    // --- Tier 1: Blocking ---
+
+    // 1. no-hardcoded-secrets (applies to raw lines including comments & .env.example)
+    if (SECRET_PATTERNS.some((re) => re.test(rawLine))) {
+      record(
+        "block",
+        "no-hardcoded-secrets",
+        "security.md",
+        i,
+        "Potential hardcoded secret or private key detected.",
+        "Move the secret to an untracked `.env` file and use a safe placeholder in `.env.example` or fixtures.",
+      );
+    }
+
+    // 2. no-ts-ignore (checks raw line because directives live in comments)
+    if (isJsTs && /@ts-ignore\b/.test(rawLine)) {
+      record(
+        "block",
+        "no-ts-ignore",
+        "typescript-javascript.md",
+        i,
+        "`@ts-ignore` suppresses type errors silently.",
+        "Fix the underlying type error, or use `@ts-expect-error` with an explanation of the invariant.",
+      );
+    }
+
+    // 3. no-disable-react-hooks (checks raw line because ESLint disable directives live in comments)
+    if (
+      isJsTs &&
+      /(?:\/\/|\/\*)\s*eslint-disable(?:-(?:next-)?line)?\b[^\r\n]*\breact-hooks\/(?:exhaustive-deps|rules-of-hooks)\b/.test(
+        rawLine,
+      )
+    ) {
+      record(
+        "block",
+        "no-disable-react-hooks",
+        "react-vite.md",
+        i,
+        "Disabling `react-hooks` ESLint rules hides stale-closure or hook-order bugs.",
+        "Fix the underlying hook structure or dependency array instead of disabling `react-hooks/*`.",
+      );
+    }
+
+    if (!codeLine.trim()) {
+      continue;
+    }
+
+    // 4. no-async-use-effect
+    if (isJsTs && /\buse(?:Layout)?Effect\s*\(\s*async\b/.test(codeLine)) {
+      record(
+        "block",
+        "no-async-use-effect",
+        "react-vite.md",
+        i,
+        "Passing an `async` callback directly to `useEffect`/`useLayoutEffect` returns a Promise instead of a cleanup function.",
+        "Define and invoke an async helper inside the effect body, and cancel in-flight work in the cleanup function.",
+      );
+    }
+
+    // 5. no-unsafe-dom-sink
+    if (isJsTs || isHtml) {
+      if (/\bdangerouslySetInnerHTML\b/.test(codeLine)) {
+        const nearby = lines.slice(Math.max(0, i - 2), i + 1).join("\n");
+        if (!/DOMPurify\.sanitize\s*\(/.test(nearby)) {
+          record(
+            "block",
+            "no-unsafe-dom-sink",
+            "security.md",
+            i,
+            "`dangerouslySetInnerHTML` used without visible `DOMPurify.sanitize(...)`.",
+            "Render plain text/JSX instead, or sanitize immediately before the sink with DOMPurify.",
+          );
+        }
+      } else if (
+        /\.(?:innerHTML|outerHTML)\s*=/.test(codeLine) ||
+        /\bdocument\.write\s*\(/.test(codeLine) ||
+        /(?<![.\w$])eval\s*\(/.test(codeLine) ||
+        /\b(?:window|globalThis)\.eval\s*\(/.test(codeLine) ||
+        /\bnew\s+Function\s*\(/.test(codeLine)
+      ) {
+        record(
+          "block",
+          "no-unsafe-dom-sink",
+          "security.md",
+          i,
+          "Unsafe DOM/code execution sink detected (`innerHTML`, `outerHTML`, `document.write`, `eval`, or `new Function`).",
+          "Replace with safe DOM APIs (`textContent`, JSX) or structured parsing instead of dynamic code execution.",
+        );
+      }
+    }
+
+    // 4. no-javascript-url
+    if (
+      (isJsTs || isHtml) &&
+      (/\bhref\s*=\s*["'`]\s*javascript:/i.test(codeLine) ||
+        /\b(?:window\.)?location(?:\.href)?\s*=\s*["'`]\s*javascript:/i.test(codeLine))
+    ) {
+      record(
+        "block",
+        "no-javascript-url",
+        "security.md",
+        i,
+        "`javascript:` URL scheme is forbidden.",
+        "Use a `<button>` click handler or validate URLs against safe protocols (`https:`, `http:`, `mailto:`).",
+      );
+    }
+
+    // 5. no-wait-for-timeout
+    if (isTestFile && /\.waitForTimeout\s*\(/.test(codeLine)) {
+      record(
+        "block",
+        "no-wait-for-timeout",
+        "testing.md",
+        i,
+        "Arbitrary sleep `waitForTimeout(...)` causes flaky tests.",
+        "Use Playwright web-first auto-waiting assertions (`expect(locator).toBeVisible()`) or explicit network/event waits.",
+      );
+    }
+
+    // --- Tier 2: Warnings ---
+
+    // 6. no-explicit-any
+    if (isTsOnly && /(?::\s*any\b|\bas\s+any\b|<any>)/.test(codeLine)) {
+      record(
+        "warn",
+        "no-explicit-any",
+        "typescript-javascript.md",
+        i,
+        "Explicit `any` weakens type safety.",
+        "Use `unknown` and narrow with type guards, discriminated unions, or schema validation.",
+      );
+    }
+
+    // 7. no-empty-catch
+    if (isJsTs) {
+      const sameLineEmptyCatch = /\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}/.test(codeLine);
+      let multiLineEmptyCatch = false;
+      if (!sameLineEmptyCatch && /\bcatch\s*(?:\([^)]*\))?\s*\{\s*$/.test(codeLine)) {
+        for (let next = i + 1; next < lines.length; next += 1) {
+          const nextCode = stripInlineLineComment(maskedLines[next]).trim();
+          if (!nextCode) continue;
+          if (nextCode === "}") {
+            multiLineEmptyCatch = true;
+          }
+          break;
+        }
+      }
+      if (sameLineEmptyCatch || multiLineEmptyCatch) {
+        record(
+          "warn",
+          "no-empty-catch",
+          "typescript-javascript.md",
+          i,
+          "Empty `catch` block silently swallows errors.",
+          "Recover intentionally, log/surface the error, or rethrow with context.",
+        );
+      }
+    }
+
+    // 8. no-unsafe-target-blank
+    if (
+      (isJsxTsx || isHtml) &&
+      /\btarget\s*=\s*["']_blank["']/.test(codeLine) &&
+      !hasNoopenerInTagWindow(maskedLines, i)
+    ) {
+      record(
+        "warn",
+        "no-unsafe-target-blank",
+        "security.md",
+        i,
+        '`target="_blank"` used without `rel="noopener noreferrer"`.',
+        'Add `rel="noopener noreferrer"` to external `_blank` links.',
+      );
+    }
+
+    // 9. no-dynamic-tailwind-class
+    if (isJsxTsx && DYNAMIC_TAILWIND_RE.test(codeLine)) {
+      record(
+        "warn",
+        "no-dynamic-tailwind-class",
+        "tailwind-css.md",
+        i,
+        "Dynamic Tailwind class construction via template literal may be purged in production builds.",
+        "Use an explicit lookup object mapping variants to complete, static Tailwind class strings.",
+      );
+    }
+
+    // 10. no-css-important
+    if (isCss && /!important\b/i.test(codeLine)) {
+      record(
+        "warn",
+        "no-css-important",
+        "tailwind-css.md",
+        i,
+        "`!important` override breaks cascade predictability.",
+        "Place styles inside an explicit `@layer` block or adjust selector specificity instead.",
+      );
+    }
+
+    // 11. no-test-sleep
+    if (isTestFile && /\bnew\s+Promise\s*\([^;]*\bsetTimeout\s*\(/.test(codeLine)) {
+      record(
+        "warn",
+        "no-test-sleep",
+        "testing.md",
+        i,
+        "Arbitrary `setTimeout` sleep detected in test file.",
+        "Use fake timers or deterministic async assertions (`findBy*`, `waitFor`) instead.",
+      );
+    }
+  }
+
+  return { skipped: false, blocking, warnings };
+}
+
+function formatFindings(filePath, blocking, warnings) {
+  const sections = [];
+  if (blocking.length > 0) {
+    sections.push(
+      `Blocking guardrail violations in ${filePath} (fix required):`,
+      ...blocking.map(
+        (f) =>
+          `- [BLOCK][${f.ruleId} | ${f.sourceRule}] line ${f.line}: ${f.message} Fix: ${f.remediation}`,
+      ),
+    );
+  }
+  if (warnings.length > 0) {
+    sections.push(
+      `Guardrail warnings in ${filePath} (review & address):`,
+      ...warnings.map(
+        (f) =>
+          `- [WARN][${f.ruleId} | ${f.sourceRule}] line ${f.line}: ${f.message} Fix: ${f.remediation}`,
+      ),
+    );
+  }
+  return sections.join("\n");
+}
+
+async function readStdin() {
+  let raw = "";
+  for await (const chunk of process.stdin) {
+    raw += chunk;
+  }
+  return raw;
+}
+
+function isDirectExecution() {
+  if (!process.argv[1]) return false;
+  const selfPath = path.resolve(fileURLToPath(import.meta.url));
+  const entryPath = path.resolve(process.argv[1]);
+  if (process.platform === "win32") {
+    return selfPath.toLowerCase() === entryPath.toLowerCase();
+  }
+  return selfPath === entryPath;
+}
+
+async function main() {
+  const raw = await readStdin();
+  if (!raw.trim()) {
+    process.exit(0);
+  }
+
+  let payload;
+  try {
+    payload = JSON.parse(raw);
+  } catch {
+    process.exit(0);
+  }
+
+  const toolInput = payload?.tool_input ?? payload?.toolInput ?? {};
+  const filePath = toolInput.file_path ?? toolInput.path;
+  if (!filePath || typeof filePath !== "string") {
+    process.exit(0);
+  }
+
+  let stat;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    process.exit(0);
+  }
+
+  if (!stat.isFile() || stat.size > MAX_FILE_BYTES) {
+    process.exit(0);
+  }
+
+  let content;
+  try {
+    content = fs.readFileSync(filePath, "utf8");
+  } catch {
+    process.exit(0);
+  }
+
+  const result = evaluatePostEdit(filePath, content);
+  if (result.skipped) {
+    process.exit(0);
+  }
+
+  if (result.blocking.length > 0) {
+    process.stderr.write(`${formatFindings(filePath, result.blocking, result.warnings)}\n`);
+    process.exit(2);
+  }
+
+  if (result.warnings.length > 0) {
+    const response = {
+      hookSpecificOutput: {
+        hookEventName: "PostToolUse",
+        additionalContext: formatFindings(filePath, [], result.warnings),
+      },
+    };
+    process.stdout.write(`${JSON.stringify(response)}\n`);
+    process.exit(0);
+  }
+
+  process.exit(0);
+}
+
+if (isDirectExecution()) {
+  main().catch(() => process.exit(0));
+}

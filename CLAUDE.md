@@ -6,6 +6,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 
 - `CLAUDE.md` and unscoped `.claude/rules/*.md` files load at the start of every session.
 - Scoped `.claude/rules/*.md` files declare a `paths:` YAML frontmatter list and load automatically when working on matching files.
+- `.claude/settings.json` wires deterministic Node.js hooks (`.claude/hooks/*.mjs`) that enforce mechanical safety and code rules at tool boundaries.
 
 ## Guardrail Index
 
@@ -18,9 +19,23 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/security.md` | App code, HTML, config, deps | Client secret safety, XSS prevention, URL validation, auth storage, supply chain |
 | `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first assertions, accessible locators, determinism, test layering |
 
+## Deterministic Hooks
+
+| Hook Script | Event | Enforces |
+| --- | --- | --- |
+| `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Hard-blocks (`exit 2`) destructive git commands and real `.env` access |
+| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered static checks: hard-blocks XSS sinks, secrets, `@ts-ignore`, `react-hooks/*` disable comments, `async` `useEffect`, `waitForTimeout`; warns on `any`, empty `catch`, dynamic Tailwind classes, unsafe `_blank`, CSS `!important` |
+| `.claude/hooks/post-edit-typecheck-lint.mjs` | `PostToolUse` | Auto-detects local ESLint & `tsc --noEmit` in target repos (skips silently if uninstalled); hard-blocks (`exit 2`) on lint/type errors |
+
+Starter static-analysis configs for target repos live in `templates/` (`eslint.config.mjs`, `tsconfig.strict.json`) while keeping this kit zero-dependency.
+
 ## Maintaining This Repository
 
 - Keep `CLAUDE.md` concise (< 150 lines); put domain rules in `.claude/rules/`.
 - Keep each `.claude/rules/*.md` file focused, imperative, and scannable (~40–100 lines).
 - Always use `paths:` (never `globs:`) in YAML frontmatter for scoped rules, with quoted glob strings.
 - Do not duplicate the same rule across multiple files; keep one canonical home.
+- Run verification before committing changes:
+  - `npm run validate` (`node scripts/validate-rules.mjs`) — validates rule frontmatter, budgets, index sync, and hook config.
+  - `npm test` (`node --test scripts/test-guardrails.mjs`) — runs unit and CLI tests for hooks and the validator.
+  - `npm run check` — runs both validation and tests.
