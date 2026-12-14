@@ -6,7 +6,7 @@
  * - Feature-based architecture unidirectional layer boundaries (`shared -> features -> app`)
  * - React Rules of Hooks & `exhaustive-deps`
  * - Recommended React 19 AST rules (`@eslint-react/eslint-plugin`), TanStack Query (`@tanstack/eslint-plugin-query`), and test-quality plugins (`eslint-plugin-testing-library`, `eslint-plugin-playwright`)
- * - JSX Accessibility (`jsx-a11y`) baseline
+ * - JSX Accessibility (`jsx-a11y`) baseline, plus `anchor-ambiguous-text` for "click here"/"learn more" links
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`) & client env/logging hygiene (`no-console`, `process.env` in `src/`)
  * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`)
  *
@@ -133,6 +133,12 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
   jsxA11y.flatConfigs.recommended,
+  {
+    rules: {
+      // UI copy: link text must make sense out of context, not "click here"/"learn more" (.claude/rules/ui-copy.md)
+      "jsx-a11y/anchor-ambiguous-text": "warn",
+    },
+  },
 
   {
     files: ["**/*.{ts,tsx,mts,cts}"],

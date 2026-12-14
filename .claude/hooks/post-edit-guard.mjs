@@ -18,6 +18,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findExtendedReactIssues, findPackageJsonIssues } from "./checks/react-extended-checks.mjs";
 import { findModernReactIssues } from "./checks/react-modern-checks.mjs";
+import { findUiCopyIssues } from "./checks/ui-copy-checks.mjs";
 import {
   containsJsxTokens,
   findCallOpenParenAfterOptionalGenerics,
@@ -3347,6 +3348,13 @@ export function evaluatePostEdit(filePath, content) {
       isSrcClient,
       usesTanStackQuery,
     })) {
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+  }
+
+  // 20d3. UI copy: placeholder copy, emoji in UI text, stock generated phrases (Tier 2, ui-copy.md)
+  if ((isJsxTsx || isHtml) && !isTestFile) {
+    for (const hit of findUiCopyIssues(codeLines, { isJsxTsx, isHtml })) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }

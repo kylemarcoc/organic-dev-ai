@@ -2671,6 +2671,61 @@ test("post-edit-guard warns on transition-all, unguarded looping animation, and 
   ]);
 });
 
+test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
+  const ui = [
+    'const features = [{ title: "Feature 1", description: "Exports invoices as CSV" }];',
+    "export function Landing() {",
+    "  return (",
+    '    <main className="seamless-scroll">',
+    "      <h1>Unlock the power of your data</h1>",
+    "      <h2>🚀 Get started</h2>",
+    '      <button type="button" aria-label="✨ Magic" onClick={() => toast.success("Saved successfully!")}>Go</button>',
+    "      <p>Lorem ipsum dolor sit amet</p>",
+    '      <input placeholder="Jane Doe" />',
+    "      <p>© 2026 Company™ ✓ ★</p>",
+    '      <Button type="button">Create invoice</Button>',
+    "      <p>Seamless sync across devices</p>",
+    "      <p>",
+    "        Oops! Something broke while loading",
+    "        your invoices.",
+    "      </p>",
+    "      {/* guardrail-ignore no-ai-slop-copy: brand tagline */}",
+    "      <p>Take your team to the next level</p>",
+    "      <p>Couldn't load. Check your connection ⚠️</p>",
+    "    </main>",
+    "  );",
+    "}",
+  ].join("\n");
+  const res = evaluatePostEdit("src/features/landing/Landing.tsx", ui);
+  assert.deepEqual(res.blocking, []);
+  const rule = (id) => res.warnings.filter((w) => w.ruleId === id);
+  assert.deepEqual(rule("no-placeholder-copy").map((w) => w.line), [1, 8]);
+  assert.deepEqual(rule("no-emoji-in-ui-copy").map((w) => w.line), [6, 7, 19]);
+  assert.deepEqual(rule("no-ai-slop-copy").map((w) => w.line), [5, 7, 14]);
+  assert.match(rule("no-ai-slop-copy")[1].remediation, /Invoice sent/);
+  const copyHits = res.warnings.filter((w) => w.sourceRule === "ui-copy.md");
+  assert.equal(copyHits.length, 8);
+
+  // Test files are exempt
+  assert.equal(
+    evaluatePostEdit("src/features/landing/Landing.test.tsx", ui).warnings.filter((w) => w.sourceRule === "ui-copy.md").length,
+    0,
+  );
+
+  // HTML: `<title>` text is checked; commented-out text is not
+  const html = [
+    "<!doctype html>",
+    "<html><head><title>🚀 Unlock the power of X</title>",
+    "<!-- lorem ipsum -->",
+    "</head></html>",
+  ].join("\n");
+  const htmlHits = evaluatePostEdit("index.html", html).warnings.filter((w) => w.sourceRule === "ui-copy.md");
+  assert.deepEqual(htmlHits.map((w) => [w.line, w.ruleId]), [
+    [2, "no-emoji-in-ui-copy"],
+    [2, "no-ai-slop-copy"],
+  ]);
+});
+
 /**
  * Runs the in-page `collectPageMetrics` (re-evaluated from its source, as Playwright serializes it)
  * against a minimal stub DOM: each node is `{ id, parent?, rect: [left, right], style? }`.

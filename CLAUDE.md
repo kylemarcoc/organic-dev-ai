@@ -27,8 +27,9 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/react-hook-form.md` | Form components, hooks & modules | Zod resolver validation, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
 | `.claude/rules/zod.md` | Schema, API, config, form, routes | Zod v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, safe coercion, discriminated unions |
 | `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Tailwind v4 `@theme`/`@utility`/CSS-first setup, semantic tokens, `cn()`, static classes, logical props, layout resilience |
-| `.claude/rules/ui-ux.md` | JSX/TSX | Shared-primitive reuse, visual hierarchy, complete interaction states, destructive-action safety, actionable feedback & microcopy, 320px responsive behavior |
+| `.claude/rules/ui-ux.md` | JSX/TSX | Shared-primitive reuse, visual hierarchy, complete interaction states, destructive-action safety, actionable feedback, 320px responsive behavior |
 | `.claude/rules/motion-interaction.md` | JSX/TSX, CSS | Motion tokens, `transform`/`opacity` only, enter/exit & interruptible transitions, layout-stable hover, tooltip/popover/menu behavior (WCAG 1.4.13), single open-state source |
+| `.claude/rules/ui-copy.md` | JSX/TSX, HTML, i18n catalogs | No made-up stats/testimonials or placeholder copy, specific (non-generic) wording, verb + object labels & descriptive links, actionable status/error/empty copy, no decorative emoji |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Client secret & `VITE_*` safety, XSS prevention, URL validation, token storage, CSP/SRI, supply chain |
 | `.claude/rules/seo.md` | `index.html`, `robots.txt`, router, routes, pages, layouts, Vite config | Indexability gate/`noindex`, static vs. runtime metadata, single `<title>`, no hash routing, soft-404s, canonical, prerender escalation |
 | `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite config | Async waterfalls, bundle splitting & tree-shaking, Core Web Vitals (LCP/CLS/INP), list virtualization |

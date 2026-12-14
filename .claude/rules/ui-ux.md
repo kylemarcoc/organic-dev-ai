@@ -29,9 +29,7 @@ paths:
 
 ## Feedback & Microcopy
 - Give every user-initiated action visible feedback: success confirmation, inline result, or a clear error.
-- Write error messages that say what happened and how to fix it, in user language; never surface raw status codes, exception text, or stack traces in the UI.
-- Make empty states explain why the region is empty and offer the next action ("No invoices yet — Create invoice"); the four required async states are specified in `error-handling.md`.
-- Use concise, verb-first button labels and keep terminology consistent across the app (one word per concept).
+- Wording of labels, links, errors, empty states, and status messages is specified in `ui-copy.md`.
 
 ## Responsive Behavior
 - Keep every view usable at 320px CSS width without page-level horizontal scrolling; wide tables, toolbars, and code blocks scroll or collapse inside their own container.
