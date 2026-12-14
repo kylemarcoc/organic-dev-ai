@@ -132,6 +132,8 @@ const VITE_SECRET_ENV_RE =
 const SENSITIVE_STORAGE_KEY_RE =
   /(?:(?:access|refresh|id|auth|session|bearer|csrf|oauth|user)[_-]?token|^(?:token|jwt|auth|auth_?token|authToken|session_?id|sessionId)$|\bjwt\b|secret|password|passwd|credential|api[_-]?key)/i;
 const REMOVED_ROUTER_V5_EXPORTS = new Set(["Switch", "Redirect", "useHistory", "withRouter"]);
+const HASH_ROUTER_EXPORTS = new Set(["HashRouter", "createHashRouter"]);
+const HELMET_PACKAGES = new Set(["react-helmet", "react-helmet-async"]);
 const FOCUSED_TEST_ROOTS = new Set(["test", "it", "describe", "suite", "context", "specify"]);
 const REMOVED_REACT_DOM_EXPORTS = new Set(["render", "hydrate", "findDOMNode"]);
 
@@ -2119,6 +2121,33 @@ function findReactAppIssues(content, ctx) {
                 "Replace legacy v5 APIs with React Router v7 equivalents (`createBrowserRouter`/`<Routes>`, `<Navigate replace />`, `useNavigate()`).",
             });
           }
+        }
+
+        if (specifier === "react-router" || specifier === "react-router-dom") {
+          const hashRouters = bindings
+            .map((b) => b.imported)
+            .filter((name) => HASH_ROUTER_EXPORTS.has(name));
+          if (hashRouters.length > 0) {
+            findings.push({
+              severity: "warn",
+              ruleId: "no-hash-router",
+              sourceRule: "seo.md",
+              lineIndex: tok.lineIdx,
+              message: `Hash-based routing (${hashRouters.join(", ")}) makes routes uncrawlable and unshareable as distinct URLs.`,
+              remediation:
+                "Use `createBrowserRouter` (history routing) with a server/host SPA fallback to `index.html`.",
+            });
+          }
+        } else if (HELMET_PACKAGES.has(specifier) && !isWholeTypeImport) {
+          findings.push({
+            severity: "warn",
+            ruleId: "no-react-helmet",
+            sourceRule: "seo.md",
+            lineIndex: tok.lineIdx,
+            message: `\`"${specifier}"\` is redundant in React 19.`,
+            remediation:
+              "Render `<title>`, `<meta>`, and `<link rel=\"canonical\">` directly in the route component; React 19 hoists them into `<head>`.",
+          });
         }
 
         i = foundFrom + 1;

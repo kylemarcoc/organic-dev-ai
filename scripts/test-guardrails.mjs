@@ -1453,6 +1453,42 @@ test("post-edit-guard enforces React 19, Vite, Router v7, A11y, Tailwind v4, Sec
   ].join("\n");
   assert.deepEqual(evaluatePostEdit("src/app/router.tsx", cleanRouter).warnings, []);
 
+  // 5b. Tier 2: no-hash-router & no-react-helmet (seo.md)
+  const hashRouter = [
+    'import { createHashRouter } from "react-router";',
+    "export const router = createHashRouter([]);",
+  ].join("\n");
+  const hashRes = evaluatePostEdit("src/app/router.tsx", hashRouter);
+  assert.deepEqual(hashRes.blocking, []);
+  assert.deepEqual(hashRes.warnings.map((w) => w.ruleId), ["no-hash-router"]);
+  assert.equal(hashRes.warnings[0].sourceRule, "seo.md");
+
+  const legacyHashRouter = [
+    'import { HashRouter } from "react-router-dom";',
+    "export const r = HashRouter;",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/app/router.tsx", legacyHashRouter).warnings.map((w) => w.ruleId),
+    ["no-react-router-dom-import", "no-hash-router"],
+  );
+
+  const helmetSample = [
+    'import { Helmet } from "react-helmet-async";',
+    "export function Page() {",
+    "  return <Helmet><title>Home</title></Helmet>;",
+    "}",
+  ].join("\n");
+  const helmetRes = evaluatePostEdit("src/pages/Home.tsx", helmetSample);
+  assert.deepEqual(helmetRes.blocking, []);
+  assert.deepEqual(helmetRes.warnings.map((w) => w.ruleId), ["no-react-helmet"]);
+  assert.equal(helmetRes.warnings[0].sourceRule, "seo.md");
+
+  const helmetTypeOnly = [
+    'import type { HelmetProps } from "react-helmet-async";',
+    "export type P = HelmetProps;",
+  ].join("\n");
+  assert.deepEqual(evaluatePostEdit("src/pages/types.ts", helmetTypeOnly).warnings, []);
+
   // 6. Tier 2: no-nested-component-def
   const nestedComp = [
     "export function ParentList({ items }: { items: string[] }) {",

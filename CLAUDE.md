@@ -28,6 +28,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/zod.md` | Schema, API, config, form, routes | Zod v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, safe coercion, discriminated unions |
 | `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Tailwind v4 `@theme`/`@utility`/CSS-first setup, semantic tokens, `cn()`, static classes, logical props, layout resilience |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Client secret & `VITE_*` safety, XSS prevention, URL validation, token storage, CSP/SRI, supply chain |
+| `.claude/rules/seo.md` | `index.html`, `robots.txt`, router, routes, pages, layouts, Vite config | Indexability gate/`noindex`, static vs. runtime metadata, single `<title>`, no hash routing, soft-404s, canonical, prerender escalation |
 | `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite config | Async waterfalls, bundle splitting & tree-shaking, Core Web Vitals (LCP/CLS/INP), list virtualization |
 | `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first assertions, accessible locators, `axe` checks, determinism & isolation (fresh `QueryClient`, store resets), no `.only`, test layering |
 
