@@ -35,6 +35,7 @@ organic-dev-ai/
 │   │   ├── react-hook-form.md               # Scoped to React components, hooks, form/schema modules
 │   │   ├── zod.md                           # Scoped to schema, API, config, form, and route modules
 │   │   ├── tailwind-css.md                  # Scoped to CSS and JSX/TSX files
+│   │   ├── ui-ux.md                         # Scoped to JSX/TSX UI design quality (reuse, hierarchy, states, copy)
 │   │   ├── security.md                      # Scoped to app code, HTML, config, deps, env
 │   │   ├── seo.md                           # Scoped to index.html, robots.txt, router, routes, pages, layouts
 │   │   ├── performance.md                   # Scoped to app code, CSS, HTML, Vite config
@@ -52,7 +53,8 @@ organic-dev-ai/
 │   └── agents/
 │       ├── react-reviewer.md                # Read-only React 19, state-boundary, and architecture reviewer
 │       ├── security-a11y-auditor.md         # Read-only frontend security, auth, and WCAG 2.2 AA auditor
-│       └── test-reviewer.md                 # Read-only Vitest/RTL & Playwright test quality reviewer
+│       ├── ui-ux-reviewer.md                # Read-only UI/UX design quality reviewer
+│       └── test-reviewer.md                 # Read-only Vitest/RTL & Playwright test quality & QA-scenario reviewer
 ├── templates/
 │   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y, layer boundaries)
 │   ├── tsconfig.strict.json                 # Strict TypeScript 5.8+ compiler baseline (`erasableSyntaxOnly`, `noImplicitReturns`)
@@ -71,7 +73,7 @@ organic-dev-ai/
 2. **Unscoped rules** (`.claude/rules/core-workflow.md`) have no `paths:` YAML frontmatter, so Claude Code loads them in every session.
 3. **Path-scoped rules** declare a `paths:` YAML frontmatter array and load automatically whenever Claude Code works on matching files.
 4. **Reusable skills** (`.claude/skills/<name>/SKILL.md`) use progressive disclosure—Claude Code loads only their `name` and `description` at startup and pulls in full workflow instructions on demand or when invoked via `/<name>`.
-5. **Specialized subagents** (`.claude/agents/*.md`) provide fresh-context, read-only audits (`react-reviewer`, `security-a11y-auditor`, `test-reviewer`) without polluting the main session.
+5. **Specialized subagents** (`.claude/agents/*.md`) provide fresh-context, read-only audits (`react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, `test-reviewer`) without polluting the main session.
 6. **Deterministic hooks** (`.claude/settings.json` + `.claude/hooks/*.mjs`) run automatically via Node.js on `SessionStart`, `PreToolUse`, `PostToolUse`, and `Stop` events—no `npm install` required in target repos.
 
 > **Important:** Claude Code matches scoped rules using the `paths:` frontmatter key (keys like `globs:` are ignored). All `paths:` patterns in this repo are directory-agnostic (`**/*.tsx`, `**/*.test.*`, etc.) so they work in both single-package repos and monorepos.
@@ -101,15 +103,16 @@ Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim p
 
 - **`/scaffold-react-app <app-name> [--starter <feature>] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow that runs `scripts/scaffold.mjs` to deterministically generate a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod app wired with `organic-dev-ai` guardrails.
 - **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, stamps vertical-slice boilerplate via `scripts/create-slice.mjs`, implements and wires domain logic/tests against `.claude/rules/*.md`, and runs verification gates.
-- **`/audit-diff [base-branch | --staged]`** (`.claude/skills/audit-diff/SKILL.md`) — Runs `scripts/static-scan.mjs` (the `post-edit-guard` checks over the diff), then fans out `react-reviewer`, `security-a11y-auditor`, and `test-reviewer` in parallel against git-changed files alongside local verification commands, merging results into a single pre-PR release checklist.
+- **`/audit-diff [base-branch | --staged]`** (`.claude/skills/audit-diff/SKILL.md`) — Runs `scripts/static-scan.mjs` (the `post-edit-guard` checks over the diff), then fans out `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel against git-changed files alongside local verification commands, merging results into a single pre-PR release checklist.
 
 ## Specialized Subagents
 
-Read-only review agents live in `.claude/agents/*.md` and run in isolated context for unbiased verification before merge. Hooks and ESLint own mechanical pattern checks; the agents cover only cross-file, intent, and behavior issues those checks cannot see, and all three report the same **Blocking** / **Warning** / **Verified Clean** format:
+Read-only review agents live in `.claude/agents/*.md` and run in isolated context for unbiased verification before merge. Hooks and ESLint own mechanical pattern checks; the agents cover only cross-file, intent, and behavior issues those checks cannot see, and all four report the same **Blocking** / **Warning** / **Verified Clean** format:
 
 - **`react-reviewer`** (`.claude/agents/react-reviewer.md`) — Audits React 19 render purity/effects, TanStack Query v5, Zustand v5, Router v7, and feature-first architecture boundaries.
 - **`security-a11y-auditor`** (`.claude/agents/security-a11y-auditor.md`) — Audits XSS sinks, auth/session logout cache isolation, CSRF, CSP/SRI, and WCAG 2.2 AA semantics/keyboard/focus/ARIA.
-- **`test-reviewer`** (`.claude/agents/test-reviewer.md`) — Audits Vitest/RTL & Playwright suites for behavior-first contracts, accessible locators, 4-state UI coverage, MSW isolation, and flake risks.
+- **`ui-ux-reviewer`** (`.claude/agents/ui-ux-reviewer.md`) — Audits UI changes against `.claude/rules/ui-ux.md` for shared-primitive reuse, visual hierarchy, complete interaction states, destructive-action safety, actionable copy, and 320px responsive behavior; reviews screenshots when given their paths.
+- **`test-reviewer`** (`.claude/agents/test-reviewer.md`) — Audits Vitest/RTL & Playwright suites for behavior-first contracts, accessible locators, 4-state UI coverage, untested adversarial QA scenarios (double-submit, failed/slow network, back/refresh, expired session, boundary input), MSW isolation, and flake risks.
 
 ## Adopting Into a Project
 

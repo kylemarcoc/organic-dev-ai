@@ -27,6 +27,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/react-hook-form.md` | Form components, hooks & modules | Zod resolver validation, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
 | `.claude/rules/zod.md` | Schema, API, config, form, routes | Zod v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, safe coercion, discriminated unions |
 | `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Tailwind v4 `@theme`/`@utility`/CSS-first setup, semantic tokens, `cn()`, static classes, logical props, layout resilience |
+| `.claude/rules/ui-ux.md` | JSX/TSX | Shared-primitive reuse, visual hierarchy, complete interaction states, destructive-action safety, actionable feedback & microcopy, 320px responsive behavior |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Client secret & `VITE_*` safety, XSS prevention, URL validation, token storage, CSP/SRI, supply chain |
 | `.claude/rules/seo.md` | `index.html`, `robots.txt`, router, routes, pages, layouts, Vite config | Indexability gate/`noindex`, static vs. runtime metadata, single `<title>`, no hash routing, soft-404s, canonical, prerender escalation |
 | `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite config | Async waterfalls, bundle splitting & tree-shaking, Core Web Vitals (LCP/CLS/INP), list virtualization |
@@ -38,7 +39,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | --- | --- | --- |
 | `.claude/skills/scaffold-react-app/SKILL.md` | `/scaffold-react-app` | User-only (`disable-model-invocation: true`) React + Vite + TS + Tailwind v4 + TanStack Query v5 + Zod scaffold backed by `scripts/scaffold.mjs` |
 | `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans, generates (`scripts/create-slice.mjs`), wires, and tests a vertical-slice feature matching host repo conventions |
-| `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, and `test-reviewer` in parallel with local verification on git-changed files |
+| `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel with local verification on git-changed files |
 
 ## Specialized Subagents
 
@@ -46,7 +47,8 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | --- | --- | --- |
 | `.claude/agents/react-reviewer.md` | `react-reviewer` | Read-only React 19 purity/effects, TanStack Query v5, Zustand v5, Router v7, and feature-architecture review |
 | `.claude/agents/security-a11y-auditor.md` | `security-a11y-auditor` | Read-only frontend XSS/auth/CSRF/CSP security and WCAG 2.2 AA accessibility audit |
-| `.claude/agents/test-reviewer.md` | `test-reviewer` | Read-only Vitest/RTL & Playwright contract, locator, 4-state coverage, MSW isolation, and flake review |
+| `.claude/agents/ui-ux-reviewer.md` | `ui-ux-reviewer` | Read-only UI/UX design review: primitive reuse, hierarchy, interaction states, destructive actions, copy, and narrow viewports |
+| `.claude/agents/test-reviewer.md` | `test-reviewer` | Read-only Vitest/RTL & Playwright contract, locator, 4-state coverage, adversarial QA scenarios, MSW isolation, and flake review |
 
 ## Deterministic Hooks
 

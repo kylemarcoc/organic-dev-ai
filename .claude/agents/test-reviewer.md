@@ -18,6 +18,7 @@ Single-file pattern checks (focused tests like `.only`, sleeps and `waitForTimeo
 2. **Locator & Interaction Choice**: Verify `getByRole`, `getByLabelText`/`getByLabel`, `getByPlaceholder`, and `getByText` are preferred, `data-testid` appears only where no accessible query fits, and `userEvent` simulates real interactions instead of `fireEvent`.
 3. **Coverage & Regression Discipline**: Compare changed source against changed tests. Verify data-driven components test all 4 UI states (Loading, Empty, Error + retry, Populated), forms test validation errors and pending/error submission, bug fixes include a regression test, and primary views/dialogs run `vitest-axe` or `@axe-core/playwright`.
 4. **Isolation Across Tests**: Verify each test gets a fresh `QueryClient`, Zustand stores, storage, mocks, and MSW handlers reset between tests, and no test depends on another's order or leftover state.
+5. **Adversarial QA Scenarios**: For each changed user flow, think like a QA tester and flag missing tests for double-submit or rapid repeat clicks, slow, failed, and retried requests (MSW error and delay handlers), browser back/refresh and deep-link entry, unauthorized or expired-session states, and boundary input (empty, max-length, unicode, long unbroken strings). Report each missing scenario as a Warning naming the layer it belongs in (Vitest or Playwright, per the "Right Test Layer" section of `.claude/rules/testing.md`).
 
 ## Output Format
 Report exactly these three sections, in this order; write `None` under an empty section:

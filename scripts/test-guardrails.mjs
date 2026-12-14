@@ -1784,7 +1784,7 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
 test("validate-rules passes on the organic-dev-ai repository", () => {
   const result = validateRepository(REPO_ROOT);
   assert.equal(result.ok, true, `Unexpected validator errors:\n${result.errors.join("\n")}`);
-  assert.ok(result.checkedRules.length >= 16);
+  assert.ok(result.checkedRules.length >= 17);
   assert.ok(result.checkedRules.includes(".claude/rules/architecture.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/accessibility.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/auth.md"));
@@ -1793,12 +1793,14 @@ test("validate-rules passes on the organic-dev-ai repository", () => {
   assert.ok(result.checkedRules.includes(".claude/rules/react-hook-form.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/react-router.md"));
   assert.ok(result.checkedRules.includes(".claude/rules/zod.md"));
+  assert.ok(result.checkedRules.includes(".claude/rules/ui-ux.md"));
   assert.ok(result.checkedSkills.length >= 2);
   assert.ok(result.checkedSkills.includes(".claude/skills/scaffold-react-app/SKILL.md"));
   assert.ok(result.checkedSkills.includes(".claude/skills/add-feature/SKILL.md"));
-  assert.ok(result.checkedAgents.length >= 3);
+  assert.ok(result.checkedAgents.length >= 4);
   assert.ok(result.checkedAgents.includes(".claude/agents/react-reviewer.md"));
   assert.ok(result.checkedAgents.includes(".claude/agents/security-a11y-auditor.md"));
+  assert.ok(result.checkedAgents.includes(".claude/agents/ui-ux-reviewer.md"));
   assert.ok(result.checkedAgents.includes(".claude/agents/test-reviewer.md"));
   assert.ok(result.checkedHooks.length >= 4);
   assert.ok(result.checkedTemplates.length >= 2);
