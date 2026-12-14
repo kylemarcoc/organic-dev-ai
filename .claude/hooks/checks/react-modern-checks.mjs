@@ -37,6 +37,9 @@ const FIXED_PX_WIDTH_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?(min-w|w)-\
 const GRID_COLS_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?grid-cols-(\d+)!?(?=[\s"'`}]|$)/g;
 // `sm:`..`2xl:`, `min-[...]:`, and container-query `@md:` variants only apply at wider widths.
 const WIDE_BREAKPOINT_VARIANT_RE = /^(?:sm|md|lg|xl|[2-9]xl|min-\[[^\]]+\]|@[^:]+)$/;
+// `max-sm:`..`max-2xl:` and `max-[...]:` variants only apply below a breakpoint: desktop-first overrides.
+const NARROW_BREAKPOINT_VARIANT_RE = /^max-(?:sm|md|lg|xl|[2-9]xl|\[[^\]]+\])$/;
+const WIDTH_UTILITY_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?(?:min-w|max-w|w)-[^\s"'`}]+/g;
 const UNPREFIXED_MAX_WIDTH_RE = /(?:^|[\s"'`{])!?max-w-[^\s"'`}]+/;
 const SCROLL_CONTAINER_RE = /(?:^|[\s"'`{])overflow-(?:x-)?(?:auto|scroll)(?=[\s"'`}]|$)/;
 // Narrowest supported viewport per `ui-ux.md` ("Responsive Behavior").
@@ -48,6 +51,14 @@ const MIN_SUPPORTED_VIEWPORT_PX = 320;
  */
 function hasWideBreakpointVariant(chain) {
   return chain.split(":").some((variant) => WIDE_BREAKPOINT_VARIANT_RE.test(variant));
+}
+
+/**
+ * Returns true when a Tailwind variant chain (e.g. `max-md:`) only applies below a breakpoint.
+ * @param {string} chain
+ */
+function hasNarrowBreakpointVariant(chain) {
+  return chain.split(":").some((variant) => NARROW_BREAKPOINT_VARIANT_RE.test(variant));
 }
 
 const UTC_DATE_SLICE_RE = /\.toISOString\s*\(\s*\)\s*(?:\.\s*slice\s*\(\s*0\s*,\s*10\s*\)|\.\s*split\s*\(\s*["']T["']\s*\)\s*\[\s*0\s*\])/;
@@ -846,31 +857,51 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
       for (let j = i + 1; j < Math.min(codeLines.length, i + 3) && !/^\s*<\/?[A-Za-z]/.test(codeLines[j]); j += 1) {
         classContext.push(codeLines[j]);
       }
+      // When this line continues a class list, its earlier entries sit above, back to the element's opening tag.
+      // A line ending in `>` closes a previous element, so its classes are not this element's.
+      if (!/^\s*<[A-Za-z]/.test(codeLine)) {
+        for (let j = i - 1; j >= Math.max(0, i - 2) && !/>\s*$/.test(codeLines[j]); j -= 1) {
+          classContext.unshift(codeLines[j]);
+          if (/^\s*<[A-Za-z]/.test(codeLines[j])) break;
+        }
+      }
+      const classText = classContext.join("\n");
 
       // 14. no-fixed-pixel-width (Tier 2: warn, tailwind-css.md / ui-ux.md 320px floor)
-      // Skipped when the element caps itself (`max-w-*`) or sits in a scroll container opened just above,
+      // Skipped when the element caps itself (`max-w-*`), overrides its width below a breakpoint
+      // (desktop-first `max-md:w-full`), or sits in a scroll container opened just above,
       // the sanctioned pattern for wide tables and toolbars.
       for (const m of codeLine.matchAll(FIXED_PX_WIDTH_CLASS_RE)) {
         const px = Number(m[3]);
         if (px <= MIN_SUPPORTED_VIEWPORT_PX || hasWideBreakpointVariant(m[1])) continue;
-        if (UNPREFIXED_MAX_WIDTH_RE.test(codeLine) || SCROLL_CONTAINER_RE.test(above)) break;
+        // The override must itself fit narrow screens: `max-md:w-[800px]` is the problem, not the fix.
+        const hasNarrowWidthOverride = [...classText.matchAll(WIDTH_UTILITY_CLASS_RE)].some((n) => {
+          if (!hasNarrowBreakpointVariant(n[1])) return false;
+          const fixedPx = /-\[(\d+(?:\.\d+)?)px\]/.exec(n[0]);
+          return !fixedPx || Number(fixedPx[1]) <= MIN_SUPPORTED_VIEWPORT_PX;
+        });
+        if (hasNarrowWidthOverride || UNPREFIXED_MAX_WIDTH_RE.test(codeLine) || SCROLL_CONTAINER_RE.test(above)) break;
+        const scope = hasNarrowBreakpointVariant(m[1]) ? "applies on narrow screens" : "applies at every width";
         findings.push({
           severity: "warn",
           ruleId: "no-fixed-pixel-width",
           sourceRule: "tailwind-css.md",
           lineIndex: i,
-          message: `\`${m[2]}-[${m[3]}px]\` applies at every width, so the element overflows viewports narrower than ${m[3]}px (the 320px floor in \`ui-ux.md\`).`,
+          message: `\`${m[1]}${m[2]}-[${m[3]}px]\` ${scope}, so the element overflows viewports narrower than ${m[3]}px (the 320px floor in \`ui-ux.md\`).`,
           remediation: `Use fluid widths (\`w-full max-w-[${m[3]}px]\`), apply the fixed width from a breakpoint up (\`md:${m[2]}-[${m[3]}px]\`), or wrap wide content in an \`overflow-x-auto\` container.`,
         });
         break;
       }
 
       // 15. no-unresponsive-grid-cols (Tier 2: warn, tailwind-css.md mobile-first)
-      // Only fully fixed grids: any breakpoint-prefixed `grid-cols-*` in the same class list shows a deliberate mobile choice.
+      // Only fully fixed grids: any breakpoint-prefixed `grid-cols-*` in the same class list, mobile-first (`lg:`)
+      // or desktop-first (`max-sm:`), shows a deliberate mobile choice.
       for (const m of codeLine.matchAll(GRID_COLS_CLASS_RE)) {
         const cols = Number(m[2]);
-        if (cols < 3 || hasWideBreakpointVariant(m[1])) continue;
-        const hasResponsiveCols = [...classContext.join("\n").matchAll(GRID_COLS_CLASS_RE)].some((n) => hasWideBreakpointVariant(n[1]));
+        if (cols < 3 || hasWideBreakpointVariant(m[1]) || hasNarrowBreakpointVariant(m[1])) continue;
+        const hasResponsiveCols = [...classText.matchAll(GRID_COLS_CLASS_RE)].some(
+          (n) => hasWideBreakpointVariant(n[1]) || hasNarrowBreakpointVariant(n[1]),
+        );
         if (hasResponsiveCols) break;
         findings.push({
           severity: "warn",

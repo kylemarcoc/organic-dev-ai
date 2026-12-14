@@ -2498,6 +2498,23 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
     '          "lg:grid-cols-6",',
     "        )}",
     "      />",
+    // Desktop-first overrides below a breakpoint are responsive...
+    '      <div className="w-[800px] max-md:w-full" />',
+    // ...but a fixed width that only applies on narrow screens is the overflow itself.
+    '      <div className="max-md:w-[800px]" />',
+    '      <ul className="grid grid-cols-3 max-sm:grid-cols-1" />',
+    // A responsive variant earlier in the same multi-line class list counts...
+    "      <ul",
+    "        className={cn(",
+    '          "md:grid-cols-6",',
+    '          "grid grid-cols-3",',
+    "        )}",
+    "      />",
+    // ...but one on the previous sibling element does not.
+    '      <ol className="md:grid-cols-6" />',
+    "      <ul",
+    '        className="grid grid-cols-5"',
+    "      />",
     "    </div>",
     "  );",
     "}",
@@ -2505,10 +2522,11 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
   const res = evaluatePostEdit("src/shared/ui/Layout.tsx", layout);
   assert.deepEqual(res.blocking, []);
   const widths = res.warnings.filter((w) => w.ruleId === "no-fixed-pixel-width");
-  assert.deepEqual(widths.map((w) => w.line), [3, 5]);
+  assert.deepEqual(widths.map((w) => w.line), [3, 5, 24]);
   assert.ok(widths.every((w) => w.sourceRule === "tailwind-css.md"));
+  assert.match(widths[2].message, /`max-md:w-\[800px\]` applies on narrow screens/);
   const grids = res.warnings.filter((w) => w.ruleId === "no-unresponsive-grid-cols");
-  assert.deepEqual(grids.map((w) => w.line), [11]);
+  assert.deepEqual(grids.map((w) => w.line), [11, 34]);
 
   // Test files are exempt
   const testRes = evaluatePostEdit("src/shared/ui/Layout.test.tsx", layout);
