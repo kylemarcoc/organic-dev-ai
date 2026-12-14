@@ -142,6 +142,7 @@ function buildPackageJson(appName, withRouter) {
         "@testing-library/jest-dom": "^6.6.3",
         "@testing-library/react": "^16.3.0",
         "@testing-library/user-event": "^14.6.1",
+        "@types/node": "^22.15.0",
         "@types/react": "^19.1.2",
         "@types/react-dom": "^19.1.2",
         "@vitejs/plugin-react": "^4.4.1",
@@ -262,6 +263,11 @@ export default tseslint.config(
       "react-hooks/exhaustive-deps": "error",
       "react-refresh/only-export-components": ["warn", { allowConstantExport: true }],
     },
+  },
+  {
+    files: ["**/*.{js,mjs,cjs}"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: { ecmaVersion: 2022, globals: { ...globals.browser, ...globals.node } },
   },
 );
 `;
@@ -442,6 +448,9 @@ export default defineConfig({
 `,
   );
 
+  // Types `import.meta.env` and Vite asset imports for `tsc --noEmit`.
+  files.set("src/vite-env.d.ts", `/// <reference types="vite/client" />\n`);
+
   files.set(
     "src/shared/config/env.ts",
     `import { z } from "zod";
@@ -574,8 +583,9 @@ class AppErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState>
     return { hasError: true };
   }
 
-  override componentDidCatch(_error: Error, _info: ErrorInfo) {
-    // Hook into an observability reporter when configured.
+  override componentDidCatch(error: Error, info: ErrorInfo) {
+    // Replace with an observability reporter when one is configured.
+    console.error("Unhandled render error", error, info.componentStack);
   }
 
   private readonly handleReset = () => {

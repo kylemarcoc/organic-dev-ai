@@ -65,6 +65,26 @@ function makeTempDir(t, prefix) {
   return dir;
 }
 
+// A flat-config object that spreads `tseslint.configs.disableTypeChecked` and then declares its own
+// `rules` replaces the preset's rules, so type-aware rules crash ESLint on plain JS files.
+function assertDisableTypeCheckedRulesKept(eslintSource, label) {
+  const spread = "...tseslint.configs.disableTypeChecked,";
+  let index = eslintSource.indexOf(spread);
+  assert.notEqual(index, -1, `${label}: expected a disableTypeChecked block for JS files`);
+  while (index !== -1) {
+    const blockEnd = eslintSource.indexOf("\n  },", index);
+    const block = eslintSource.slice(index, blockEnd === -1 ? undefined : blockEnd);
+    if (/\brules:\s*\{/.test(block)) {
+      assert.match(
+        block,
+        /\.\.\.tseslint\.configs\.disableTypeChecked\.rules/,
+        `${label}: a disableTypeChecked block with its own rules must spread disableTypeChecked.rules`,
+      );
+    }
+    index = eslintSource.indexOf(spread, index + spread.length);
+  }
+}
+
 // ============================================================================
 // PreToolUse Guardrail Tests
 // ============================================================================
@@ -1765,6 +1785,7 @@ test("starter templates have valid syntax and strict compiler baseline", () => {
   });
   assert.equal(syntaxCheck.status, 0, `eslint.config.mjs syntax error: ${syntaxCheck.stderr}`);
   const eslintContent = fs.readFileSync(eslintTemplate, "utf8");
+  assertDisableTypeCheckedRulesKept(eslintContent, "templates/eslint.config.mjs");
   assert.match(eslintContent, /\*\*\/\*\.\{js,jsx,ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/shared\/\*\*\/\*\.\{ts,tsx\}/);
   assert.match(eslintContent, /\*\*\/src\/shared\/lib\/\*\*\/\*\.\{ts,tsx\}/);
@@ -1993,6 +2014,28 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   const eslintContent = fs.readFileSync(path.join(plainDir, "eslint.config.mjs"), "utf8");
   assert.match(eslintContent, /import pluginQuery from "@tanstack\/eslint-plugin-query";/);
   assert.match(eslintContent, /^\s*\.\.\.pluginQuery\.configs\["flat\/recommended"\],/m);
+  assertDisableTypeCheckedRulesKept(eslintContent, "generated eslint.config.mjs");
+
+  // `tsc --noEmit` needs Vite client types (`import.meta.env`) and Node types (config files)
+  assert.equal(
+    fs.readFileSync(path.join(plainDir, "src", "vite-env.d.ts"), "utf8").trim(),
+    '/// <reference types="vite/client" />',
+  );
+  const plainPkg = JSON.parse(fs.readFileSync(path.join(plainDir, "package.json"), "utf8"));
+  assert.ok(plainPkg.devDependencies["@types/node"], "@types/node is required by vite/vitest/playwright configs");
+
+  // noUnusedParameters-safe error boundary that does not swallow errors
+  const providers = fs.readFileSync(path.join(plainDir, "src", "app", "providers.tsx"), "utf8");
+  assert.doesNotMatch(providers, /componentDidCatch\(_/);
+  assert.match(providers, /console\.error\(/);
+
+  // Fallback ESLint config (kit without templates/) must also disable type-aware rules for JS files
+  const bareKit = makeTempDir(t, "organic-bare-kit-");
+  const fallbackDir = path.join(baseDir, "fallback-app");
+  scaffoldReactApp({ targetDir: fallbackDir, copyKit: false, kitRoot: bareKit });
+  const fallbackEslint = fs.readFileSync(path.join(fallbackDir, "eslint.config.mjs"), "utf8");
+  assert.match(fallbackEslint, /\.\.\.tseslint\.configs\.strictTypeChecked/);
+  assertDisableTypeCheckedRulesKept(fallbackEslint, "fallback eslint.config.mjs");
 
   // Every generated file must pass post-edit-guard with zero blocking findings and zero warnings
   for (const relPath of plainRes.createdFiles) {

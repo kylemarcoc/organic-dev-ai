@@ -198,6 +198,9 @@ export default tseslint.config(
       },
     },
     rules: {
+      // Re-spread here: this `rules` key would otherwise replace disableTypeChecked's own rules,
+      // leaving type-aware rules on for files without type information and crashing ESLint.
+      ...tseslint.configs.disableTypeChecked.rules,
       "no-empty": ["error", { allowEmptyCatch: false }],
       "prefer-const": "error",
       "no-restricted-imports": ["error", restrictedImports],
