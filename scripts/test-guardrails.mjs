@@ -2638,7 +2638,8 @@ test("post-edit-guard warns on transition-all, unguarded looping animation, and 
   assert.deepEqual(res.blocking, []);
   const rule = (id) => res.warnings.filter((w) => w.ruleId === id);
   assert.deepEqual(rule("no-transition-all").map((w) => w.line), [4]);
-  assert.deepEqual(rule("no-unguarded-animation").map((w) => w.line), [6, 12]);
+  assert.deepEqual(rule("no-unguarded-animation").map((w) => w.line), [6, 9, 12]);
+  assert.match(rule("no-unguarded-animation")[1].remediation, /motion-safe:animate-spin/);
   assert.match(rule("no-unguarded-animation")[0].remediation, /motion-safe:animate-bounce/);
   assert.deepEqual(rule("no-hover-layout-shift").map((w) => w.line), [13, 15, 16, 17, 19]);
   assert.ok(

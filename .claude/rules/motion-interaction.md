@@ -38,4 +38,4 @@ paths:
 ## Deterministic Interaction State
 - Keep one source of truth for each overlay's open state, and drive its styles from `data-state` / `aria-expanded` attributes instead of parallel booleans or class toggles that can drift apart.
 - Make rapid repeated input (double-click, hover in/out, toggle spam) settle in the final requested state without stacked animations or stuck half-open overlays.
-- Under `prefers-reduced-motion`, replace movement (slide, scale, bounce) with a short opacity fade or an instant change instead of removing the feedback, and gate decorative or looping motion behind `motion-safe:`. The reduced-motion requirement itself lives in `accessibility.md`.
+- Under `prefers-reduced-motion`, replace movement (slide, scale, bounce) with a short opacity fade or an instant change instead of removing the feedback, and gate decorative or looping motion behind `motion-safe:`. Spinners count as looping motion: use `motion-safe:animate-spin` and pair the icon with a visible or accessible "Loading…" label so the stopped spinner still communicates progress. The reduced-motion requirement itself lives in `accessibility.md`.

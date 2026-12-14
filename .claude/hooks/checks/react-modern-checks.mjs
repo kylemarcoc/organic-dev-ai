@@ -48,9 +48,9 @@ const MIN_SUPPORTED_VIEWPORT_PX = 320;
 // Motion & interaction checks (`motion-interaction.md`).
 const TRANSITION_ALL_CLASS_RE = /(?:^|[\s"'`{])(?:[^\s"'`:{}]+:)*!?transition-all!?(?=[\s"'`}]|$)/;
 const ANIMATE_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?animate-([^\s"'`}]+?)!?(?=[\s"'`}]|$)/g;
-// Spinners (functional loading feedback), opacity-only `pulse` skeletons, and enter/exit `animate-in`/`-out`
-// (tw-animate-css) are not flagged: the check targets looping or decorative movement.
-const UNFLAGGED_ANIMATIONS = new Set(["none", "spin", "pulse", "in", "out"]);
+// Opacity-only `pulse` skeletons and enter/exit `animate-in`/`-out` (tw-animate-css) are not flagged: the check
+// targets looping movement, spinners included (`motion-safe:animate-spin`, as in Tailwind's docs).
+const UNFLAGGED_ANIMATIONS = new Set(["none", "pulse", "in", "out"]);
 const MOTION_VARIANT_RE = /(?:^|[\s"'`{:])motion-(?:safe|reduce):/;
 // `hover:` changes to box size or text metrics reflow neighbors; color-only utilities (`hover:border-accent`) do not.
 const HOVER_LAYOUT_CLASS_RE =
