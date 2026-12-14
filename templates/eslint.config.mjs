@@ -8,7 +8,7 @@
  * - Recommended React 19 AST rules (`@eslint-react/eslint-plugin`), TanStack Query (`@tanstack/eslint-plugin-query`), and test-quality plugins (`eslint-plugin-testing-library`, `eslint-plugin-playwright`)
  * - JSX Accessibility (`jsx-a11y-x`, the ESLint 10-compatible `jsx-a11y` fork) baseline, plus `anchor-ambiguous-text` for "click here"/"learn more" links
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`) & client env/logging hygiene (`no-console`, `process.env` in `src/`)
- * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`)
+ * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`, deprecated `@base-ui-components/react`)
  *
  * Install in your target project:
  *   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y-x
@@ -48,6 +48,15 @@ const restrictedImports = {
       group: ["**/legacy/*", "@/deprecated/*"],
       message: "Do not import from deprecated internal modules.",
     },
+    {
+      group: ["@base-ui-components/react", "@base-ui-components/react/*"],
+      message: "Renamed: `@base-ui-components/react` is the deprecated pre-1.0 package; import from `@base-ui/react/<component>`.",
+    },
+    // Opt-in once the app has standardized on Base UI (`.claude/rules/base-ui.md`): one headless library per app.
+    // {
+    //   group: ["@radix-ui/*", "!@radix-ui/react-icons", "!@radix-ui/colors", "radix-ui", "radix-ui/*", "@headlessui/react", "react-aria", "react-aria-components", "@ariakit/react", "@reach/*"],
+    //   message: "Use Base UI (`@base-ui/react`) primitives through their `src/shared/ui/` wrappers.",
+    // },
   ],
 };
 

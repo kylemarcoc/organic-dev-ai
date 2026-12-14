@@ -20,7 +20,7 @@ paths:
 - Avoid `autoFocus` outside intentionally managed dialogs or search overlays; on SPA route transitions, manage focus to the main landmark or heading so keyboard and screen-reader users are not stranded.
 
 ## Dialogs, Drawers & Overlays
-- Prefer native `<dialog>` (via `showModal()`) or accessible headless primitives (e.g., Radix UI, React Aria, Headless UI) over hand-rolled `<div>` modals.
+- Prefer native `<dialog>` (via `showModal()`) or the repo's headless primitive library (default: Base UI, see `base-ui.md`) over hand-rolled `<div>` modals; never mix two headless libraries.
 - Ensure every modal traps keyboard focus while open, closes on `Escape`, marks background content `inert`/`aria-hidden`, and restores focus to the triggering control on close.
 
 ## Labels, Live Regions & Verification

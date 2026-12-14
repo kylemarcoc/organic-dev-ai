@@ -19,6 +19,7 @@ const TRACKED_DEPS = [
   "typescript",
   "tailwindcss",
   "@tailwindcss/vite",
+  "@base-ui/react",
   "@tanstack/react-query",
   "react-router",
   "react-router-dom",

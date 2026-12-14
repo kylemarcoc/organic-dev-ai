@@ -16,6 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { findBaseUiIssues, findBaseUiPackageJsonIssues, hostUsesBaseUi } from "./checks/base-ui-checks.mjs";
 import { findExtendedReactIssues, findPackageJsonIssues } from "./checks/react-extended-checks.mjs";
 import { findModernReactIssues } from "./checks/react-modern-checks.mjs";
 import { findUiCopyIssues } from "./checks/ui-copy-checks.mjs";
@@ -3359,9 +3360,19 @@ export function evaluatePostEdit(filePath, content) {
     }
   }
 
+  // 20d4. Base UI: legacy package (Tier 1, all JS/TS), competing headless libraries & hand-rolled
+  // widgets (Tier 2, Base UI hosts only), Radix state selectors (Tier 2, files importing Base UI)
+  if (isJsTs) {
+    const isBaseUiHost = () => hostUsesBaseUi(path.resolve(filePath));
+    for (const hit of findBaseUiIssues(codeLines, { isJsxTsx, isBaseUiHost })) {
+      if (isTestFile && hit.severity !== "block") continue;
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+  }
+
   // 20e. package.json legacy/incompatible dependency checks
   if (isPackageJson) {
-    for (const hit of findPackageJsonIssues(content, lines)) {
+    for (const hit of [...findPackageJsonIssues(content, lines), ...findBaseUiPackageJsonIssues(content, lines)]) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }

@@ -2037,6 +2037,15 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   assert.match(fallbackEslint, /\.\.\.tseslint\.configs\.strictTypeChecked/);
   assertDisableTypeCheckedRulesKept(fallbackEslint, "fallback eslint.config.mjs");
 
+  // Base UI ships as the default headless primitive library, wrapped in shared/ui
+  assert.ok(plainPkg.dependencies["@base-ui/react"], "scaffold must install @base-ui/react");
+  const dialogWrapper = fs.readFileSync(path.join(plainDir, "src", "shared", "ui", "Dialog.tsx"), "utf8");
+  assert.match(dialogWrapper, /from "@base-ui\/react\/dialog"/);
+  assert.match(dialogWrapper, /<BaseDialog\.Title\b/);
+  assert.doesNotMatch(dialogWrapper, /data-\[state=/);
+  const indexCss = fs.readFileSync(path.join(plainDir, "src", "styles", "index.css"), "utf8");
+  assert.match(indexCss, /isolation:\s*isolate/);
+
   // Every generated file must pass post-edit-guard with zero blocking findings and zero warnings
   for (const relPath of plainRes.createdFiles) {
     const absPath = path.join(plainDir, relPath);
@@ -2775,6 +2784,102 @@ test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
     [2, "no-emoji-in-ui-copy"],
     [2, "no-ai-slop-copy"],
   ]);
+});
+
+test("post-edit-guard blocks the legacy Base UI package and gates headless-library warnings on Base UI hosts", (t) => {
+  const baseUiHits = (res) =>
+    [...res.blocking, ...res.warnings]
+      .filter((f) => f.sourceRule === "base-ui.md")
+      .map((f) => [f.line, f.ruleId, f.severity]);
+
+  // Legacy package blocks everywhere, including tests and non-Base UI hosts (this repo's package.json)
+  assert.deepEqual(
+    baseUiHits(evaluatePostEdit("src/shared/ui/Menu.tsx", 'import { Menu } from "@base-ui-components/react/menu";\n')),
+    [[1, "no-legacy-base-ui-package", "block"]],
+  );
+  assert.deepEqual(
+    baseUiHits(evaluatePostEdit("src/shared/ui/Menu.test.tsx", 'const m = await import("@base-ui-components/react");\n')),
+    [[1, "no-legacy-base-ui-package", "block"]],
+  );
+
+  const feature = [
+    'import * as RadixDialog from "@radix-ui/react-dialog";', // 1
+    'import { CheckIcon } from "@radix-ui/react-icons";', // 2
+    'import { useState } from "react";', // 3
+    "export function Panel() {", // 4
+    "  const [open] = useState<boolean>(false);", // 5
+    "  return (", // 6
+    "    <div", // 7
+    '      role="dialog"', // 8
+    '      aria-modal="true"', // 9
+    "    >", // 10
+    '      <dialog role="alertdialog" />', // 11
+    '      <RadixDialog.Content role="dialog" />', // 12
+    '      <ul role="listbox" />', // 13
+    "    </div>", // 14
+    "  );", // 15
+    "}", // 16
+  ].join("\n");
+
+  // Brownfield safety: without @base-ui/react in the host, competing libraries and widgets are not flagged
+  assert.deepEqual(baseUiHits(evaluatePostEdit("src/features/panel/components/Panel.tsx", feature)), []);
+
+  const host = makeTempDir(t, "organic-base-ui-host-");
+  fs.writeFileSync(path.join(host, "package.json"), JSON.stringify({ dependencies: { "@base-ui/react": "^1.9.0" } }));
+  const panelPath = path.join(host, "src", "features", "panel", "components", "Panel.tsx");
+  assert.deepEqual(baseUiHits(evaluatePostEdit(panelPath, feature)), [
+    [1, "prefer-base-ui-primitive", "warn"],
+    [8, "prefer-base-ui-primitive", "warn"],
+    [13, "prefer-base-ui-primitive", "warn"],
+  ]);
+  // Warnings skip test files in Base UI hosts too
+  assert.deepEqual(baseUiHits(evaluatePostEdit(path.join(host, "src", "Panel.test.tsx"), feature)), []);
+  // guardrail-ignore suppresses the warning
+  assert.deepEqual(
+    baseUiHits(
+      evaluatePostEdit(
+        panelPath,
+        '// guardrail-ignore prefer-base-ui-primitive: migrating to Base UI in #42\nimport { Menu } from "@headlessui/react";\n',
+      ),
+    ),
+    [],
+  );
+
+  // Radix state selectors warn only in files importing Base UI (Base UI never sets data-state)
+  const radixStyled = [
+    'import { Popover } from "@base-ui/react/popover";',
+    'export const A = () => <Popover.Popup className="data-[state=open]:opacity-100 data-open:scale-100" />;',
+    'export const css = "[data-state=closed] { opacity: 0; }";',
+    'export const ok = "data-open:opacity-100 data-starting-style:opacity-0";',
+  ].join("\n");
+  assert.deepEqual(baseUiHits(evaluatePostEdit("src/shared/ui/Popover.tsx", radixStyled)), [
+    [2, "no-radix-state-selectors", "warn"],
+    [3, "no-radix-state-selectors", "warn"],
+  ]);
+  assert.deepEqual(
+    baseUiHits(evaluatePostEdit("src/shared/ui/Sheet.tsx", 'export const A = () => <div className="data-[state=open]:block" />;\n')),
+    [],
+  );
+
+  // package.json: legacy dependency blocks; competing libraries warn only alongside @base-ui/react
+  const mixedPkg = JSON.stringify(
+    {
+      dependencies: {
+        "@base-ui-components/react": "1.0.0-rc.0",
+        "@base-ui/react": "^1.9.0",
+        "@radix-ui/react-icons": "^1.3.2",
+        "@radix-ui/react-popover": "^1.1.0",
+      },
+    },
+    null,
+    2,
+  );
+  assert.deepEqual(baseUiHits(evaluatePostEdit("package.json", mixedPkg)), [
+    [3, "no-legacy-base-ui-package", "block"],
+    [6, "prefer-base-ui-primitive", "warn"],
+  ]);
+  const radixOnlyPkg = JSON.stringify({ dependencies: { "@radix-ui/react-popover": "^1.1.0" } }, null, 2);
+  assert.deepEqual(baseUiHits(evaluatePostEdit("package.json", radixOnlyPkg)), []);
 });
 
 /**

@@ -31,11 +31,11 @@ paths:
 ## Tooltips, Popovers & Menus
 - Open tooltips on both hover and keyboard focus, after a short delay (~300–500ms), and close them on `Escape`, blur, or pointer leave. Keep them open while the pointer is over the tooltip itself (WCAG 1.4.13: dismissible, hoverable, persistent).
 - Use tooltips only for supplementary labels; never place essential information, errors, or controls only inside a tooltip.
-- Build menus, popovers, and comboboxes on the native Popover API or an accessible headless primitive rather than hand-positioned `absolute` boxes.
+- Build menus, popovers, and comboboxes on the native Popover API or the repo's headless primitive library (default: Base UI, see `base-ui.md`) rather than hand-positioned `absolute` boxes.
 - Anchor floating elements with collision handling (flip/shift, via CSS anchor positioning or a positioning library) so they stay fully on-screen at 320px and near viewport edges.
 - Light-dismiss non-modal overlays on outside click and `Escape`, return focus to the trigger, and keep at most one menu or popover open per group.
 
 ## Deterministic Interaction State
-- Keep one source of truth for each overlay's open state, and drive its styles from `data-state` / `aria-expanded` attributes instead of parallel booleans or class toggles that can drift apart.
+- Keep one source of truth for each overlay's open state, and drive its styles from the primitive's state data attributes (`data-open`, or `data-state` in Radix) and `aria-expanded` instead of parallel booleans or class toggles that can drift apart.
 - Make rapid repeated input (double-click, hover in/out, toggle spam) settle in the final requested state without stacked animations or stuck half-open overlays.
 - Under `prefers-reduced-motion`, replace movement (slide, scale, bounce) with a short opacity fade or an instant change instead of removing the feedback, and gate decorative or looping motion behind `motion-safe:`. Spinners count as looping motion: use `motion-safe:animate-spin` and pair the icon with a visible or accessible "Loading…" label so the stopped spinner still communicates progress. The reduced-motion requirement itself lives in `accessibility.md`.

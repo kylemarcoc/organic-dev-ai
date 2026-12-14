@@ -2,7 +2,7 @@
 name: scaffold-react-app
 description: >-
   Scaffold a production-ready React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 +
-  Zod application with feature-first architecture, Vitest/Playwright testing, and organic-dev-ai
+  Zod + Base UI application with feature-first architecture, Vitest/Playwright testing, and organic-dev-ai
   guardrails. Invoke explicitly via /scaffold-react-app when creating a new React web app.
 argument-hint: "<app-name> [--starter <feature>] [--with-router]"
 disable-model-invocation: true

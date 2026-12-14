@@ -20,6 +20,7 @@ Single-file pattern checks (removed APIs, nested components, array-index keys, i
    - Verify server state stays in TanStack Query and is not mirrored into `useState`/Zustand through props, callbacks, or helpers in other files.
    - Verify query keys include every input the query function reads, mutations invalidate the keys whose data they change, and `signal` reaches the underlying `fetch`.
    - Verify shareable filter/tab/pagination state lives in Zod-validated URL search params rather than component or store state.
+   - Verify Base UI overlays (`.claude/rules/base-ui.md`) have one open-state source (uncontrolled, or `open` + `onOpenChange` with no parallel boolean), compose via `render` rather than wrapper elements, and are consumed through `src/shared/ui/` wrappers instead of direct `@base-ui/react` imports in features.
 3. **Architecture Intent (`.claude/rules/architecture.md`, `.claude/rules/zod.md`)**
    - Flag logic placed in the wrong slice or layer even when imports are legal (feature-specific code in `shared/`, domain logic in UI components), and untrusted data (API responses, URL params, `JSON.parse`, storage) used without schema validation at the boundary.
 4. **Error & Performance Resilience (`.claude/rules/error-handling.md`, `.claude/rules/performance.md`)**

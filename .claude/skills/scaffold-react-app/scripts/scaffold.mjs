@@ -101,6 +101,7 @@ export function parseScaffoldArgs(argv) {
 
 function buildPackageJson(appName, withRouter) {
   const dependencies = {
+    "@base-ui/react": "^1.9.0",
     "@tanstack/react-query": "^5.108.7",
     react: "^19.3.1",
     "react-dom": "^19.3.1",
@@ -280,7 +281,7 @@ function buildProjectClaudeMd(appName, withRouter) {
 
   return `# ${appName}
 
-React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod application using feature-first architecture (\`src/features/\`) and \`organic-dev-ai\` guardrails.
+React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Base UI application using feature-first architecture (\`src/features/\`) and \`organic-dev-ai\` guardrails.
 
 ## Commands
 
@@ -294,6 +295,7 @@ React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod applicatio
 ## Architecture
 
 - \`src/shared/\` — Domain-agnostic infrastructure (\`api/http.ts\`, \`config/env.ts\`, \`ui/\`). Never imports from \`features/\` or \`app/\`.
+- \`src/shared/ui/\` — Styled wrappers over Base UI (\`@base-ui/react\`) primitives (\`Dialog.tsx\`); features compose these instead of importing Base UI directly.
 - \`src/features/<name>/\` — Isolated vertical slices (\`api/\`, \`components/\`, optional \`hooks/\` & \`lib/\`, colocated tests). Never imports from sibling features or \`app/\`.
 - \`src/app/\` — Composition layer (\`App.tsx\`, \`providers.tsx\`).
 ${routerNote}
@@ -440,9 +442,16 @@ export default defineConfig({
 
 @layer base {
   body {
+    /* Lets Base UI backdrops cover the full visual viewport on iOS Safari. */
+    position: relative;
     background-color: var(--color-surface);
     color: var(--color-ink);
     font-family: system-ui, -apple-system, sans-serif;
+  }
+
+  /* Own stacking context so portaled Base UI popups always render above page content. */
+  #root {
+    isolation: isolate;
   }
 }
 `,
@@ -556,6 +565,62 @@ export function ErrorFallback({
         </button>
       ) : null}
     </section>
+  );
+}
+`,
+  );
+
+  files.set(
+    "src/shared/ui/Dialog.tsx",
+    `import { Dialog as BaseDialog } from "@base-ui/react/dialog";
+import type { ReactNode } from "react";
+
+export interface DialogProps
+  extends Pick<BaseDialog.Root.Props, "open" | "defaultOpen" | "onOpenChange"> {
+  /** Content of the button that opens the dialog. */
+  trigger: ReactNode;
+  title: ReactNode;
+  description?: ReactNode;
+  /** Label of the button that dismisses the dialog. */
+  closeLabel?: string;
+  children?: ReactNode;
+}
+
+/**
+ * Shared modal dialog built on Base UI, which provides the focus trap, Escape and
+ * outside-click dismissal, scroll lock, and focus return to the trigger.
+ */
+export function Dialog({
+  trigger,
+  title,
+  description,
+  closeLabel = "Close",
+  children,
+  ...rootProps
+}: DialogProps) {
+  return (
+    <BaseDialog.Root {...rootProps}>
+      <BaseDialog.Trigger className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-ink transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+        {trigger}
+      </BaseDialog.Trigger>
+      <BaseDialog.Portal>
+        <BaseDialog.Backdrop className="fixed inset-0 bg-ink/40 transition-opacity duration-200 data-starting-style:opacity-0 data-ending-style:opacity-0 motion-reduce:transition-none" />
+        <BaseDialog.Popup className="fixed top-1/2 left-1/2 max-h-[calc(100dvh-2rem)] w-[min(32rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-lg border border-border bg-surface p-6 text-ink shadow-lg transition-[opacity,scale] duration-200 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 motion-reduce:transition-none">
+          <BaseDialog.Title className="text-lg font-semibold">{title}</BaseDialog.Title>
+          {description !== undefined ? (
+            <BaseDialog.Description className="mt-2 text-sm text-muted">
+              {description}
+            </BaseDialog.Description>
+          ) : null}
+          {children !== undefined ? <div className="mt-4">{children}</div> : null}
+          <div className="mt-6 flex justify-end">
+            <BaseDialog.Close className="rounded-md border border-border px-4 py-2 text-sm font-medium transition-colors hover:bg-surface-subtle motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent">
+              {closeLabel}
+            </BaseDialog.Close>
+          </div>
+        </BaseDialog.Popup>
+      </BaseDialog.Portal>
+    </BaseDialog.Root>
   );
 }
 `,
