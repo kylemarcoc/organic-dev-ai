@@ -604,6 +604,11 @@ function validateAgentFrontmatter(relPath, expectedName, lines, errors) {
   if (!descVal) {
     errors.push(`${relPath} — Missing required non-empty \`description:\` field in YAML frontmatter.`);
   }
+
+  const maxTurnsVal = fields.get("maxTurns");
+  if (maxTurnsVal !== undefined && !/^[1-9]\d*$/.test(maxTurnsVal)) {
+    errors.push(`${relPath} — Subagent \`maxTurns\` (\`${maxTurnsVal}\`) must be a positive integer.`);
+  }
 }
 
 /**

@@ -17,21 +17,26 @@ Orchestrates the three read-only review subagents (`react-reviewer`, `security-a
   - No arguments: inspect working-tree + untracked files (`git status --short` and `git diff`).
 - If no code/config/test files changed, report that cleanly and stop.
 
-### 2. Fan Out Read-Only Review Subagents in Parallel
-Launch the applicable read-only subagents in parallel with the exact list of changed files and diff context:
+### 2. Run the Deterministic Static Scan
+- Run `node .claude/skills/audit-diff/scripts/static-scan.mjs $ARGUMENTS` (same target as step 1). It applies the `post-edit-guard` hook's Tier 1/Tier 2 checks to every changed file and prints `[BLOCK]`/`[WARN]` lines with `path:line`, rule id, and source rule.
+- Exit code `1` means blocking findings; `2` means a usage or git error. Report that error and continue with the remaining steps.
+- These findings are authoritative for mechanical patterns. Do not ask subagents to re-derive them.
+
+### 3. Fan Out Read-Only Review Subagents in Parallel
+Launch the applicable read-only subagents in parallel with the exact list of changed files, diff context, and the static scan output from step 2 (so they skip what it already found):
 - **`react-reviewer`**: Always run when `src/` React, hook, store, query, router, or TypeScript files changed.
 - **`security-a11y-auditor`**: Always run when UI (`*.tsx`/`*.jsx`/`*.html`/`*.css`), auth, API, `vite.config.*`, `.env.example`, or `package.json` files changed.
 - **`test-reviewer`**: Always run when test/E2E files changed—or when `src/` behavior changed without matching test updates (to identify missing coverage).
 
-### 3. Run Local Verification Checks
+### 4. Run Local Verification Checks
 Inspect `package.json` and run available verification scripts without modifying files:
 - Typecheck (`typecheck` or `tsc --noEmit` / `tsc -b --noEmit` for solution-style Vite configs).
 - Lint (`lint` or `eslint` on changed files).
 - Unit/component tests (`test`) and production build (`build`) when applicable.
 - Report exact commands and pass/fail status; explicitly note any check that was unavailable or skipped.
 
-### 4. Synthesize One Release Checklist
-Merge and deduplicate all subagent and command outputs into a single report with exact `path:line` citations:
+### 5. Synthesize One Release Checklist
+Every subagent reports **Blocking**, **Warning**, and **Verified Clean** sections with `path:line` — rule file — problem — fix bullets. Merge those, the static scan, and the command outputs into a single report, deduplicating findings that share a `path:line` and rule (static scan `[BLOCK]` lines count as Blocking, `[WARN]` lines as Warnings):
 - **Blocking (Must Fix Before Merge)**: Tier-1 security/XSS/auth issues, React purity/runtime bugs, failing typecheck/lint/tests, or broken test determinism.
 - **Warnings & Missing Coverage (Should Address)**: Accessibility gaps, performance/layout warnings, missing 4-state or regression tests.
 - **Verified Clean**: Areas and commands confirmed passing.

@@ -47,7 +47,8 @@ organic-dev-ai/
 │   │   │   ├── SKILL.md                     # /add-feature vertical-slice feature workflow
 │   │   │   └── scripts/create-slice.mjs     # Deterministic vertical-slice file generator
 │   │   └── audit-diff/
-│   │       └── SKILL.md                     # /audit-diff parallel multi-agent pre-PR audit workflow
+│   │       ├── SKILL.md                     # /audit-diff parallel multi-agent pre-PR audit workflow
+│   │       └── scripts/static-scan.mjs      # Deterministic post-edit-guard scan over a git diff
 │   └── agents/
 │       ├── react-reviewer.md                # Read-only React 19, state-boundary, and architecture reviewer
 │       ├── security-a11y-auditor.md         # Read-only frontend security, auth, and WCAG 2.2 AA auditor
@@ -100,11 +101,11 @@ Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim p
 
 - **`/scaffold-react-app <app-name> [--starter <feature>] [--with-router]`** (`.claude/skills/scaffold-react-app/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow that runs `scripts/scaffold.mjs` to deterministically generate a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod app wired with `organic-dev-ai` guardrails.
 - **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, stamps vertical-slice boilerplate via `scripts/create-slice.mjs`, implements and wires domain logic/tests against `.claude/rules/*.md`, and runs verification gates.
-- **`/audit-diff [base-branch | --staged]`** (`.claude/skills/audit-diff/SKILL.md`) — Fans out `react-reviewer`, `security-a11y-auditor`, and `test-reviewer` in parallel against git-changed files alongside local verification commands, merging results into a single pre-PR release checklist.
+- **`/audit-diff [base-branch | --staged]`** (`.claude/skills/audit-diff/SKILL.md`) — Runs `scripts/static-scan.mjs` (the `post-edit-guard` checks over the diff), then fans out `react-reviewer`, `security-a11y-auditor`, and `test-reviewer` in parallel against git-changed files alongside local verification commands, merging results into a single pre-PR release checklist.
 
 ## Specialized Subagents
 
-Read-only review agents live in `.claude/agents/*.md` and run in isolated context for unbiased verification before merge:
+Read-only review agents live in `.claude/agents/*.md` and run in isolated context for unbiased verification before merge. Hooks and ESLint own mechanical pattern checks; the agents cover only cross-file, intent, and behavior issues those checks cannot see, and all three report the same **Blocking** / **Warning** / **Verified Clean** format:
 
 - **`react-reviewer`** (`.claude/agents/react-reviewer.md`) — Audits React 19 render purity/effects, TanStack Query v5, Zustand v5, Router v7, and feature-first architecture boundaries.
 - **`security-a11y-auditor`** (`.claude/agents/security-a11y-auditor.md`) — Audits XSS sinks, auth/session logout cache isolation, CSRF, CSP/SRI, and WCAG 2.2 AA semantics/keyboard/focus/ARIA.

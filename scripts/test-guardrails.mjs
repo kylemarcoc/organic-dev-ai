@@ -23,6 +23,12 @@ import {
 import { buildSessionContext } from "../.claude/hooks/session-context.mjs";
 import { evaluateStopVerification } from "../.claude/hooks/stop-verify.mjs";
 import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
+import {
+  formatScanReport,
+  listDiffFiles,
+  parseScanArgs,
+  scanFiles,
+} from "../.claude/skills/audit-diff/scripts/static-scan.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
 import { validateRepository } from "./validate-rules.mjs";
 
@@ -2388,6 +2394,76 @@ test("stop-verify blocks leftover Tier 1 issues and cross-file tsc errors while 
   assert.equal(loopSafeRun.status, 0);
 });
 
+test("audit-diff static-scan reports hook findings for worktree, staged, and base-branch diffs", (t) => {
+  const dir = makeTempDir(t, "organic-static-scan-");
+  const git = (...args) => {
+    const run = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout;
+  };
+  const write = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content, "utf8");
+  };
+  const clean = "export function Good() {\n  return <p>Hi</p>;\n}\n";
+  const unsafe = "export function Bad({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n";
+
+  git("init", "-q", "-b", "main");
+  write("src/features/a/components/Good.tsx", clean);
+  write("src/features/a/components/Old.tsx", clean);
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+
+  // Args: targets, options, and refs that could be parsed as git options are rejected
+  assert.deepEqual(parseScanArgs([]).target, { kind: "worktree" });
+  assert.deepEqual(parseScanArgs(["--staged"]).target, { kind: "staged" });
+  assert.deepEqual(parseScanArgs(["main", "--json"]).target, { kind: "base", ref: "main" });
+  assert.throws(() => parseScanArgs(["--output=/tmp/x"]), /Unknown option/);
+  assert.throws(() => parseScanArgs(["main..evil"]), /Invalid base branch/);
+  assert.throws(() => parseScanArgs(["main", "dev"]), /Only one base branch/);
+
+  // Worktree: untracked unsafe file is scanned; deleted file is excluded
+  write("src/features/a/components/Bad.tsx", unsafe);
+  fs.rmSync(path.join(dir, "src/features/a/components/Old.tsx"));
+  const worktreeFiles = listDiffFiles(dir, { kind: "worktree" }).map((p) => path.basename(p));
+  assert.deepEqual(worktreeFiles, ["Bad.tsx"]);
+  const worktree = scanFiles(dir, listDiffFiles(dir, { kind: "worktree" }));
+  assert.equal(worktree.blockingCount, 1);
+  assert.equal(worktree.results[0].path, "src/features/a/components/Bad.tsx");
+  assert.match(formatScanReport(worktree), /\[BLOCK\]\[no-unsafe-dom-sink \| [a-z-]+\.md\] src\/features\/a\/components\/Bad\.tsx:2:/);
+
+  // Staged: nothing staged yet, then only the staged file
+  assert.deepEqual(listDiffFiles(dir, { kind: "staged" }), []);
+  git("add", "src/features/a/components/Bad.tsx");
+  assert.deepEqual(
+    listDiffFiles(dir, { kind: "staged" }).map((p) => path.basename(p)),
+    ["Bad.tsx"],
+  );
+
+  // Base branch: committed changes on a topic branch relative to main
+  git("checkout", "-q", "-b", "topic");
+  git("add", "-A");
+  git("commit", "-q", "-m", "topic");
+  const base = scanFiles(dir, listDiffFiles(dir, { kind: "base", ref: "main" }));
+  assert.equal(base.scannedFiles, 1);
+  assert.equal(base.blockingCount, 1);
+
+  // CLI: exit 1 on blocking findings, 0 when clean, 2 on bad args
+  const scriptPath = path.join(REPO_ROOT, ".claude", "skills", "audit-diff", "scripts", "static-scan.mjs");
+  const cli = (...args) => spawnSync(process.execPath, [scriptPath, "--root", dir, ...args], { encoding: "utf8" });
+  const blocked = cli("main", "--json");
+  assert.equal(blocked.status, 1, blocked.stderr);
+  assert.equal(JSON.parse(blocked.stdout).blockingCount, 1);
+  write("src/features/a/components/Bad.tsx", clean);
+  const passed = cli();
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /1 file\(s\) scanned, 0 blocking/);
+  assert.equal(cli("--nope").status, 2);
+});
+
 test("validate-rules validates .claude/agents/*.md metadata, index sync, and Stop hook config", (t) => {
   const dir = makeTempDir(t, "organic-agent-val-");
   fs.mkdirSync(path.join(dir, ".claude", "rules"), { recursive: true });
@@ -2421,6 +2497,7 @@ test("validate-rules validates .claude/agents/*.md metadata, index sync, and Sto
       "---",
       "name: wrong-name",
       "tools: Read, Grep",
+      "maxTurns: 0",
       "---",
       "# Reviewer",
       ...Array.from({ length: 8 }, (_, i) => `- Check ${i}`),
@@ -2434,6 +2511,7 @@ test("validate-rules validates .claude/agents/*.md metadata, index sync, and Sto
   assert.equal(bad.ok, false);
   assert.ok(bad.errors.some((e) => e.includes("must match filename")));
   assert.ok(bad.errors.some((e) => e.includes("Missing required non-empty `description:`")));
+  assert.ok(bad.errors.some((e) => e.includes("`maxTurns` (`0`) must be a positive integer")));
   assert.ok(bad.errors.some((e) => e.includes("Specialized Subagents index is missing")));
   assert.ok(bad.errors.some((e) => e.includes("does not list subagent `my-reviewer.md`")));
 
@@ -2445,6 +2523,7 @@ test("validate-rules validates .claude/agents/*.md metadata, index sync, and Sto
       "name: my-reviewer",
       "description: Read-only React reviewer.",
       "tools: Read, Grep",
+      "maxTurns: 30",
       "---",
       "# Reviewer",
       ...Array.from({ length: 8 }, (_, i) => `- Check ${i}`),
