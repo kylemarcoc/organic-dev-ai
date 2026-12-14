@@ -37,4 +37,4 @@ paths:
 - Keep `<meta name="viewport" content="width=device-width, initial-scale=1">` in `index.html` so phones lay out at device width instead of a zoomed-out desktop page.
 - When a dev server is running, verify changed views at 320, 375, 768, and 1280px with `/check-responsive` rather than judging layout from code alone.
 - Adapt dense layouts at breakpoints (stack columns, move secondary actions into an overflow menu) rather than shrinking text or touch targets.
-- Do not rely on hover to reveal information or actions; provide a tap- and keyboard-reachable alternative. Breakpoint and layout-resilience utilities are specified in `tailwind-css.md`.
+- Breakpoint, layout-resilience, and hover-only-control rules are specified in `tailwind-css.md`.
