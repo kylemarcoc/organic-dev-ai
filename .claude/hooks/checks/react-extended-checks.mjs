@@ -1,5 +1,5 @@
 /**
- * Extended deterministic React 19, TanStack Query v5, React Router v7, A11y,
+ * Extended deterministic React 19, TanStack Query v5, React Router v8, A11y,
  * Zod v4, effect-cleanup, and package.json guardrail checks.
  */
 
@@ -895,8 +895,8 @@ export function findPackageJsonIssues(content, lines) {
       ruleId: "no-legacy-package-in-pkg-json",
       sourceRule: "react-router.md",
       lineIndex: findPkgLine("react-router-dom"),
-      message: '`"react-router-dom"` is legacy in React Router v7.',
-      remediation: 'Install `"react-router"` v7 and import router APIs directly from `"react-router"`.',
+      message: '`"react-router-dom"` is legacy in React Router v7 and removed in v8.',
+      remediation: 'Install `"react-router"` v8 and import router APIs from `"react-router"` (`RouterProvider` from `"react-router/dom"`).',
     });
   }
 

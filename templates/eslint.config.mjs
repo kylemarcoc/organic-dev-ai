@@ -1,23 +1,24 @@
 /**
- * Drop-in ESLint 9+ Flat Config template for React + Vite + TypeScript + Vitest/Playwright.
+ * Drop-in ESLint 10 Flat Config template for React + Vite + TypeScript + Vitest/Playwright.
  *
  * Deterministically enforces rules from `.claude/rules/` that regex hooks cannot verify:
  * - TypeScript strictness, `import type`, no floating promises, no `any`, no `!` assertions, no deprecated imports
  * - Feature-based architecture unidirectional layer boundaries (`shared -> features -> app`)
  * - React Rules of Hooks & `exhaustive-deps`
  * - Recommended React 19 AST rules (`@eslint-react/eslint-plugin`), TanStack Query (`@tanstack/eslint-plugin-query`), and test-quality plugins (`eslint-plugin-testing-library`, `eslint-plugin-playwright`)
- * - JSX Accessibility (`jsx-a11y`) baseline, plus `anchor-ambiguous-text` for "click here"/"learn more" links
+ * - JSX Accessibility (`jsx-a11y-x`, the ESLint 10-compatible `jsx-a11y` fork) baseline, plus `anchor-ambiguous-text` for "click here"/"learn more" links
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`) & client env/logging hygiene (`no-console`, `process.env` in `src/`)
  * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`)
  *
  * Install in your target project:
- *   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y
+ *   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y-x
  *
  * Copy to your target project root as `eslint.config.mjs`.
  */
 
 import js from "@eslint/js";
-import jsxA11y from "eslint-plugin-jsx-a11y";
+import { defineConfig } from "eslint/config";
+import jsxA11y from "eslint-plugin-jsx-a11y-x";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
@@ -39,7 +40,7 @@ const restrictedImports = {
     {
       name: "react-router-dom",
       message:
-        'React Router v7: import router APIs from `"react-router"` instead of legacy `"react-router-dom"`.',
+        'React Router v8: import router APIs from `"react-router"` (`RouterProvider` from `"react-router/dom"`); `"react-router-dom"` was removed in v8.',
     },
   ],
   patterns: [
@@ -118,7 +119,7 @@ const featurePureLayerRestrictedImports = mergeRestrictedImports(
   pureModuleReactBan,
 );
 
-export default tseslint.config(
+export default defineConfig(
   {
     ignores: [
       "dist/**",
@@ -132,11 +133,11 @@ export default tseslint.config(
 
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
-  jsxA11y.flatConfigs.recommended,
+  jsxA11y.configs.recommended,
   {
     rules: {
       // UI copy: link text must make sense out of context, not "click here"/"learn more" (.claude/rules/ui-copy.md)
-      "jsx-a11y/anchor-ambiguous-text": "warn",
+      "jsx-a11y-x/anchor-ambiguous-text": "warn",
     },
   },
 

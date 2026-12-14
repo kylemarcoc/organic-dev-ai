@@ -2025,7 +2025,7 @@ function hasVisibleFocusReplacement(maskedLines, lineIndex) {
 }
 
 /**
- * Finds token-accurate React 19, React Router v7, Vite client, storage security, test focus,
+ * Finds token-accurate React 19, React Router v8, Vite client, storage security, test focus,
  * and logging guardrail findings in a single pass over JS/TS tokens.
  * @param {string} content
  * @param {{ isJsxTsx: boolean, isTestFile: boolean, isSrcClient: boolean }} ctx
@@ -2129,9 +2129,9 @@ function findReactAppIssues(content, ctx) {
             ruleId: "no-react-router-dom-import",
             sourceRule: "react-router.md",
             lineIndex: tok.lineIdx,
-            message: `Importing from \`"${specifier}"\` is legacy in React Router v7.`,
+            message: `Importing from \`"${specifier}"\` is legacy in React Router v7 and removed in v8.`,
             remediation:
-              'Import router APIs directly from `"react-router"` in React Router v7 apps.',
+              'Import router APIs from `"react-router"` (`RouterProvider` from `"react-router/dom"`).',
           });
         } else if (specifier === "react-router" && !isWholeTypeImport) {
           const removed = bindings
@@ -2145,7 +2145,7 @@ function findReactAppIssues(content, ctx) {
               lineIndex: tok.lineIdx,
               message: `Removed legacy React Router v5 API imported from \`"react-router"\` (${removed.join(", ")}).`,
               remediation:
-                "Replace legacy v5 APIs with React Router v7 equivalents (`createBrowserRouter`/`<Routes>`, `<Navigate replace />`, `useNavigate()`).",
+                "Replace legacy v5 APIs with React Router v8 equivalents (`createBrowserRouter`/`<Routes>`, `<Navigate replace />`, `useNavigate()`).",
             });
           }
         }
@@ -3318,12 +3318,12 @@ export function evaluatePostEdit(filePath, content) {
       record(hit.severity, hit.ruleId, "zustand.md", hit.lineIndex, hit.message, hit.remediation);
     }
 
-    // 20c. React 19, React Router v7, Vite, storage, test-focus & logging checks
+    // 20c. React 19, React Router v8, Vite, storage, test-focus & logging checks
     for (const hit of findReactAppIssues(content, { isJsxTsx, isTestFile, isSrcClient })) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
 
-    // 20d. Extended React 19, TanStack Query v5, Router v7, A11y, Zod v4 & effect-cleanup checks
+    // 20d. Extended React 19, TanStack Query v5, Router v8, A11y, Zod v4 & effect-cleanup checks
     const rhfBlockedIndexKeyLines = new Set(
       blocking.filter((f) => f.ruleId === "no-rhf-field-array-index-key").map((f) => f.line - 1),
     );

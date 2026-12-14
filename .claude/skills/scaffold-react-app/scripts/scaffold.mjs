@@ -101,13 +101,13 @@ export function parseScaffoldArgs(argv) {
 
 function buildPackageJson(appName, withRouter) {
   const dependencies = {
-    "@tanstack/react-query": "^5.76.0",
-    react: "^19.1.0",
-    "react-dom": "^19.1.0",
-    zod: "^4.0.0",
+    "@tanstack/react-query": "^5.108.7",
+    react: "^19.3.1",
+    "react-dom": "^19.3.1",
+    zod: "^4.6.7",
   };
   if (withRouter) {
-    dependencies["react-router"] = "^7.5.0";
+    dependencies["react-router"] = "^8.5.4";
   }
 
   const sortedDeps = Object.fromEntries(
@@ -132,31 +132,31 @@ function buildPackageJson(appName, withRouter) {
       },
       dependencies: sortedDeps,
       devDependencies: {
-        "@eslint/js": "^9.25.0",
-        "@eslint-react/eslint-plugin": "^1.50.0",
-        "@playwright/test": "^1.52.0",
-        "@tailwindcss/vite": "^4.1.0",
-        "@tanstack/eslint-plugin-query": "^5.74.0",
-        "@tanstack/react-query-devtools": "^5.76.0",
-        "@testing-library/dom": "^10.4.0",
-        "@testing-library/jest-dom": "^6.6.3",
-        "@testing-library/react": "^16.3.0",
-        "@testing-library/user-event": "^14.6.1",
-        "@types/node": "^22.15.0",
-        "@types/react": "^19.1.2",
-        "@types/react-dom": "^19.1.2",
-        "@vitejs/plugin-react": "^4.4.1",
-        eslint: "^9.25.0",
-        "eslint-plugin-jsx-a11y": "^6.10.2",
-        "eslint-plugin-react-hooks": "^5.2.0",
-        "eslint-plugin-react-refresh": "^0.4.20",
-        globals: "^16.0.0",
-        jsdom: "^26.1.0",
-        tailwindcss: "^4.1.0",
-        typescript: "^5.8.3",
-        "typescript-eslint": "^8.31.0",
-        vite: "^6.3.2",
-        vitest: "^3.1.2",
+        "@eslint/js": "^10.0.1",
+        "@eslint-react/eslint-plugin": "^5.30.9",
+        "@playwright/test": "^1.66.0",
+        "@tailwindcss/vite": "^4.3.5",
+        "@tanstack/eslint-plugin-query": "^5.108.7",
+        "@tanstack/react-query-devtools": "^5.108.7",
+        "@testing-library/dom": "^10.4.2",
+        "@testing-library/jest-dom": "^8.0.0",
+        "@testing-library/react": "^16.3.3",
+        "@testing-library/user-event": "^14.6.15",
+        "@types/node": "^26.6.12",
+        "@types/react": "^19.3.3",
+        "@types/react-dom": "^19.3.0",
+        "@vitejs/plugin-react": "^6.3.1",
+        eslint: "^10.17.0",
+        "eslint-plugin-jsx-a11y-x": "^0.2.1",
+        "eslint-plugin-react-hooks": "^7.1.1",
+        "eslint-plugin-react-refresh": "^0.5.8",
+        globals: "^17.15.0",
+        jsdom: "^31.3.0",
+        tailwindcss: "^4.3.5",
+        typescript: "^6.0.3",
+        "typescript-eslint": "^8.75.0",
+        vite: "^8.4.2",
+        vitest: "^5.1.2",
       },
     },
     null,
@@ -197,7 +197,6 @@ function buildTsconfig(kitRoot) {
 
   baseConfig.compilerOptions = {
     ...baseConfig.compilerOptions,
-    baseUrl: ".",
     paths: {
       "@/*": ["./src/*"],
     },
@@ -235,17 +234,18 @@ function buildEslintConfig(kitRoot) {
 
   return `import js from "@eslint/js";
 import pluginQuery from "@tanstack/eslint-plugin-query";
-import jsxA11y from "eslint-plugin-jsx-a11y";
+import { defineConfig } from "eslint/config";
+import jsxA11y from "eslint-plugin-jsx-a11y-x";
 import reactHooks from "eslint-plugin-react-hooks";
 import reactRefresh from "eslint-plugin-react-refresh";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
-export default tseslint.config(
+export default defineConfig(
   { ignores: ["dist/**", "build/**", "coverage/**", "playwright-report/**", "test-results/**", ".claude/**"] },
   js.configs.recommended,
   ...tseslint.configs.strictTypeChecked,
-  jsxA11y.flatConfigs.recommended,
+  jsxA11y.configs.recommended,
   ...pluginQuery.configs["flat/recommended"],
   {
     files: ["**/*.{ts,tsx}"],
@@ -275,7 +275,7 @@ export default tseslint.config(
 
 function buildProjectClaudeMd(appName, withRouter) {
   const routerNote = withRouter
-    ? "- `src/app/router.tsx` — Lazy-loaded route composition (`React.lazy` + `Suspense`).\n"
+    ? "- `src/app/router.tsx` — Route table; `src/app/RootLayout.tsx` — root layout with lazy-loaded views (`React.lazy` + `Suspense`).\n"
     : "";
 
   return `# ${appName}
@@ -286,7 +286,7 @@ React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod applicatio
 
 - \`npm run dev\` — Start Vite dev server
 - \`npm run typecheck\` — Strict TypeScript check (\`tsc --noEmit\`)
-- \`npm run lint\` — ESLint 9 flat config (TS strict, React Hooks, TanStack Query, jsx-a11y, layer boundaries)
+- \`npm run lint\` — ESLint 10 flat config (TS strict, React Hooks, TanStack Query, jsx-a11y-x, layer boundaries)
 - \`npm test\` — Run Vitest unit and component tests
 - \`npm run build\` — Production typecheck + Vite bundle
 - \`npm run test:e2e\` — Run Playwright E2E specs
@@ -663,33 +663,45 @@ describe("${starterPascal}View", () => {
   );
 
   if (withRouter) {
+    // The lazy view lives in a component-only module so Vite Fast Refresh keeps working
+    // (`react-refresh/only-export-components`); `router.tsx` then exports only the router.
     files.set(
-      "src/app/router.tsx",
+      "src/app/RootLayout.tsx",
       `import { Suspense, lazy } from "react";
-import { createBrowserRouter } from "react-router";
 
 const ${starterPascal}View = lazy(async () => {
   const mod = await import("@/features/${starterFeature}/components/${starterPascal}View");
   return { default: mod.${starterPascal}View };
 });
 
+export function RootLayout() {
+  return (
+    <div className="min-h-dvh bg-surface text-ink">
+      <header className="border-b border-border bg-surface-subtle">
+        <nav aria-label="Primary" className="mx-auto flex max-w-3xl items-center px-4 py-3">
+          <span className="text-sm font-semibold">${appName}</span>
+        </nav>
+      </header>
+      <main>
+        <Suspense fallback={<p className="p-4 text-sm text-muted">Loading...</p>}>
+          <${starterPascal}View />
+        </Suspense>
+      </main>
+    </div>
+  );
+}
+`,
+    );
+
+    files.set(
+      "src/app/router.tsx",
+      `import { createBrowserRouter } from "react-router";
+import { RootLayout } from "./RootLayout";
+
 export const router = createBrowserRouter([
   {
     path: "/",
-    element: (
-      <div className="min-h-dvh bg-surface text-ink">
-        <header className="border-b border-border bg-surface-subtle">
-          <nav aria-label="Primary" className="mx-auto flex max-w-3xl items-center px-4 py-3">
-            <span className="text-sm font-semibold">${appName}</span>
-          </nav>
-        </header>
-        <main>
-          <Suspense fallback={<p className="p-4 text-sm text-muted">Loading...</p>}>
-            <${starterPascal}View />
-          </Suspense>
-        </main>
-      </div>
-    ),
+    Component: RootLayout,
   },
 ]);
 `,
@@ -697,7 +709,7 @@ export const router = createBrowserRouter([
 
     files.set(
       "src/app/App.tsx",
-      `import { RouterProvider } from "react-router";
+      `import { RouterProvider } from "react-router/dom";
 import { router } from "./router";
 
 export function App() {

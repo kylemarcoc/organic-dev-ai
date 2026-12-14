@@ -19,7 +19,7 @@ organic-dev-ai/
 │   │   ├── stop-verify.mjs                  # Stop loop-safe final verification hook (changed files + ESLint + full tsc)
 │   │   └── checks/
 │   │       ├── tokenizer.mjs                # Shared zero-dep JS/TS tokenizer (regex/template-aware) & JSX helpers
-│   │       ├── react-extended-checks.mjs    # React 19, TanStack v5, Router v7, A11y, Zod v4 & package.json checks
+│   │       ├── react-extended-checks.mjs    # React 19, TanStack v5, Router v8, A11y, Zod v4 & package.json checks
 │   │       ├── react-modern-checks.mjs      # React 19 use()/Actions, security, a11y, layout, erasableSyntaxOnly & test checks
 │   │       └── ui-copy-checks.mjs           # UI copy checks: placeholder copy, emoji in UI text, stock generated phrases
 │   ├── rules/
@@ -27,7 +27,7 @@ organic-dev-ai/
 │   │   ├── architecture.md                  # Scoped to feature-first app/, features/, shared/ modules
 │   │   ├── typescript-javascript.md         # Scoped to JS/TS and tsconfig files
 │   │   ├── react-vite.md                    # Scoped to React 19 components, hooks, Vite config
-│   │   ├── react-router.md                  # Scoped to React Router v7 router, routes, JSX/TSX
+│   │   ├── react-router.md                  # Scoped to React Router v8 router, routes, JSX/TSX
 │   │   ├── accessibility.md                 # Scoped to JSX/TSX, HTML, and CSS SPA accessibility
 │   │   ├── error-handling.md                # Scoped to Error Boundaries, async UI, HTTP client, logging
 │   │   ├── auth.md                          # Scoped to auth, session cache isolation, route guards, CSRF & RBAC
@@ -62,8 +62,8 @@ organic-dev-ai/
 │       ├── ui-ux-reviewer.md                # Read-only UI/UX design quality reviewer
 │       └── test-reviewer.md                 # Read-only Vitest/RTL & Playwright test quality & QA-scenario reviewer
 ├── templates/
-│   ├── eslint.config.mjs                    # Drop-in ESLint 9+ flat config (TS strict, react-hooks, jsx-a11y incl. ambiguous link text, layer boundaries)
-│   ├── tsconfig.strict.json                 # Strict TypeScript 5.8+ compiler baseline (`erasableSyntaxOnly`, `noImplicitReturns`)
+│   ├── eslint.config.mjs                    # Drop-in ESLint 10 flat config (TS strict, react-hooks, jsx-a11y-x incl. ambiguous link text, layer boundaries)
+│   ├── tsconfig.strict.json                 # Strict TypeScript 6.0+ compiler baseline (`erasableSyntaxOnly`, `noImplicitReturns`)
 │   ├── ci.github-actions.yml                # GitHub Actions CI workflow (typecheck, lint, test, build, audit, optional knip/E2E)
 │   ├── playwright.config.ts                 # Playwright config with mobile-320, mobile & desktop Chromium projects
 │   ├── responsive.spec.ts                   # Starter E2E spec: no horizontal overflow on main routes per project viewport
@@ -118,7 +118,7 @@ Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim p
 
 Read-only review agents live in `.claude/agents/*.md` and run in isolated context for unbiased verification before merge. Hooks and ESLint own mechanical pattern checks; the agents cover only cross-file, intent, and behavior issues those checks cannot see, and all four report the same **Blocking** / **Warning** / **Verified Clean** format:
 
-- **`react-reviewer`** (`.claude/agents/react-reviewer.md`) — Audits React 19 render purity/effects, TanStack Query v5, Zustand v5, Router v7, and feature-first architecture boundaries.
+- **`react-reviewer`** (`.claude/agents/react-reviewer.md`) — Audits React 19 render purity/effects, TanStack Query v5, Zustand v5, Router v8, and feature-first architecture boundaries.
 - **`security-a11y-auditor`** (`.claude/agents/security-a11y-auditor.md`) — Audits XSS sinks, auth/session logout cache isolation, CSRF, CSP/SRI, and WCAG 2.2 AA semantics/keyboard/focus/ARIA.
 - **`ui-ux-reviewer`** (`.claude/agents/ui-ux-reviewer.md`) — Audits UI changes against `.claude/rules/ui-ux.md`, `.claude/rules/motion-interaction.md`, and `.claude/rules/ui-copy.md` for shared-primitive reuse, visual hierarchy, complete interaction states, motion and overlay behavior, destructive-action safety, specific and honest copy (no made-up stats or generic AI phrasing), and 320px responsive behavior; reviews screenshots when given their paths.
 - **`test-reviewer`** (`.claude/agents/test-reviewer.md`) — Audits Vitest/RTL & Playwright suites for behavior-first contracts, accessible locators, 4-state UI coverage, untested adversarial QA scenarios (double-submit, failed/slow network, back/refresh, expired session, boundary input), MSW isolation, and flake risks.
@@ -129,7 +129,7 @@ Read-only review agents live in `.claude/agents/*.md` and run in isolated contex
 2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index, Subagents, and Deterministic Hooks sections into your existing `CLAUDE.md`).
 3. *(Optional, recommended for full AST + type determinism)* Copy `templates/eslint.config.mjs` (and merge/copy `templates/tsconfig.strict.json` into `tsconfig.json`) into your target project, then install the ESLint devDependencies:
    ```bash
-   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y @eslint-react/eslint-plugin @tanstack/eslint-plugin-query
+   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y-x @eslint-react/eslint-plugin @tanstack/eslint-plugin-query
    ```
    Once installed, `.claude/hooks/post-edit-typecheck-lint.mjs` automatically detects and enforces them after every edit.
 4. *(Optional, for responsive E2E and `/check-responsive`)* Install `@playwright/test` (`npm i -D @playwright/test && npx playwright install --with-deps chromium`), copy `templates/playwright.config.ts` to the repo root and `templates/responsive.spec.ts` to `e2e/responsive.spec.ts`, list your main routes, add a `"test:e2e": "playwright test"` script, and uncomment the `e2e` job in `templates/ci.github-actions.yml`.

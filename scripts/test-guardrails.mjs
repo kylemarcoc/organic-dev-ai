@@ -1310,7 +1310,7 @@ test("post-edit-guard warns on unshaken library imports and render-blocking HTML
   assert.ok(scriptWarnings.every((w) => w.sourceRule === "performance.md"));
 });
 
-test("post-edit-guard enforces React 19, Vite, Router v7, A11y, Tailwind v4, Security, and Test Focus checks", () => {
+test("post-edit-guard enforces React 19, Vite, Router v8, A11y, Tailwind v4, Security, and Test Focus checks", () => {
   // 1. Tier 1: no-react-dom-render & no-lazy-in-component
   const badReact19 = [
     'import React, { lazy, lazy as reactLazy } from "react";',
@@ -2191,7 +2191,7 @@ test("pre-tool-guard blocks Grep on .env, --no-verify, lockfile writes, publish,
   }
 });
 
-test("post-edit-guard enforces extended React 19, TanStack v5, Router v7, A11y, Zod v4, effect-cleanup, and package.json checks", () => {
+test("post-edit-guard enforces extended React 19, TanStack v5, Router v8, A11y, Zod v4, effect-cleanup, and package.json checks", () => {
   // 1. TanStack Query: new QueryClient() in component & removed v4 callbacks/keepPreviousData
   const badQueryCode = [
     'import { QueryClient, useQuery, useMutation } from "@tanstack/react-query";',

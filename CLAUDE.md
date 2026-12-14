@@ -18,7 +18,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/architecture.md` | `app/`, `features/`, `shared/` | Feature-first vertical slices, `shared -> features -> app` flow, isolation, intra-slice file roles, no barrels |
 | `.claude/rules/typescript-javascript.md` | JS/TS & `tsconfig` | Strict typing, `erasableSyntaxOnly`, runtime validation, `Intl`/dates, circular deps & immutability, async & error handling |
 | `.claude/rules/react-vite.md` | React, hooks, Vite | React 19 idioms, pure render, module-scope lazy/components, effect cleanup, Context values, Vite env & `vite:preloadError` |
-| `.claude/rules/react-router.md` | Router, routes, pages, `app/`, layouts & nav | React Router v7 `"react-router"` imports, `<Link>` SPA navigation, Zod params/URL state, lazy routes & 404 |
+| `.claude/rules/react-router.md` | Router, routes, pages, `app/`, layouts & nav | React Router v8 `"react-router"` imports, `<Link>` SPA navigation, Zod params/URL state, lazy routes & 404 |
 | `.claude/rules/accessibility.md` | JSX/TSX, HTML, CSS | Semantic controls, route `<title>`, keyboard/focus, dialogs/overlays, ARIA state, WCAG 2.2 AA & `axe` |
 | `.claude/rules/error-handling.md` | JSX/TSX, API, hooks, bootstrap, storage & logging modules | Layered Error Boundaries, 4-state async UI, resilient `http.ts` (`204`/4xx/5xx), safe storage, object URLs, global errors & logging |
 | `.claude/rules/auth.md` | Auth, router, API, stores | Logout `queryClient.clear()` & store reset, deduplicated 401 refresh, flicker-free route guards, `?redirect=` validation, CSRF & server RBAC |
@@ -48,7 +48,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 
 | Agent File | Role | Focus |
 | --- | --- | --- |
-| `.claude/agents/react-reviewer.md` | `react-reviewer` | Read-only React 19 purity/effects, TanStack Query v5, Zustand v5, Router v7, and feature-architecture review |
+| `.claude/agents/react-reviewer.md` | `react-reviewer` | Read-only React 19 purity/effects, TanStack Query v5, Zustand v5, Router v8, and feature-architecture review |
 | `.claude/agents/security-a11y-auditor.md` | `security-a11y-auditor` | Read-only frontend XSS/auth/CSRF/CSP security and WCAG 2.2 AA accessibility audit |
 | `.claude/agents/ui-ux-reviewer.md` | `ui-ux-reviewer` | Read-only UI/UX design review: primitive reuse, hierarchy, interaction states, motion & overlays, destructive actions, copy, and narrow viewports |
 | `.claude/agents/test-reviewer.md` | `test-reviewer` | Read-only Vitest/RTL & Playwright contract, locator, 4-state coverage, adversarial QA scenarios, MSW isolation, and flake review |

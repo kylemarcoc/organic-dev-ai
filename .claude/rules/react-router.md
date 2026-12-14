@@ -8,10 +8,10 @@ paths:
   - "**/*Nav*.{tsx,jsx}"
 ---
 
-# React Router v7 & SPA Navigation
+# React Router v8 & SPA Navigation
 
-## v7 Package & API Hygiene
-- Import router APIs from `"react-router"` (not legacy `"react-router-dom"` in React Router v7 apps).
+## v8 Package & API Hygiene
+- Import router APIs from `"react-router"` and the DOM `RouterProvider` from `"react-router/dom"`; `"react-router-dom"` was removed in v8 (legacy since v7).
 - Never use removed v5 APIs (`Switch`, `Redirect`, `useHistory`, `withRouter`); use `createBrowserRouter` / `<Routes>`, `<Navigate replace />`, and `useNavigate()`.
 
 ## SPA Navigation Discipline

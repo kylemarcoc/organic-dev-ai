@@ -40,4 +40,4 @@ paths:
 
 ## Enforcement
 - `post-edit-guard` warns on placeholder copy, emoji in UI text, and a short list of stock phrases (`no-placeholder-copy`, `no-emoji-in-ui-copy`, `no-ai-slop-copy`); document intentional brand voice with `guardrail-ignore <rule-id>: <reason>`.
-- `jsx-a11y/anchor-ambiguous-text` (in `templates/eslint.config.mjs`) flags ambiguous link text; `ui-ux-reviewer` judges the rest.
+- `jsx-a11y-x/anchor-ambiguous-text` (in `templates/eslint.config.mjs`) flags ambiguous link text; `ui-ux-reviewer` judges the rest.
