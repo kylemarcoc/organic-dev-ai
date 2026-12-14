@@ -32,7 +32,7 @@ node .claude/skills/scaffold-react-app/scripts/scaffold.mjs <target-dir> [--name
 
 This deterministically creates:
 - `package.json` (`dev`, `build`, `preview`, `typecheck`, `lint`, `test`, `test:watch`, `test:e2e`), strict `tsconfig.json`, `eslint.config.mjs` (with `@tanstack/eslint-plugin-query` enabled), `vite.config.ts`, `vitest.config.ts`, and `playwright.config.ts`.
-- Feature-first layout (`src/app/`, `src/features/<starter>/`, `src/shared/`, `src/styles/index.css`), `tests/` helpers, `e2e/smoke.spec.ts`, `.env.example`, `.gitignore`, project `CLAUDE.md`, and copied `.claude/` guardrails.
+- Feature-first layout (`src/app/`, `src/features/<starter>/`, `src/shared/`, `src/styles/index.css`), `tests/` helpers, `e2e/smoke.spec.ts`, `.env.example`, `.gitignore`, project `CLAUDE.md`, and copied `.claude/` guardrails (rules, hooks, agents, and skills, except this scaffold skill itself).
 
 ## 3. Install Dependencies & Tailor Starter Feature
 

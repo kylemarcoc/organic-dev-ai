@@ -1974,6 +1974,14 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   assert.equal(plainRes.appName, "demo-app");
   assert.equal(plainRes.copiedKit, true);
   assert.ok(fs.existsSync(path.join(plainDir, ".claude", "settings.json")));
+  assert.ok(fs.existsSync(path.join(plainDir, ".claude", "agents", "react-reviewer.md")));
+  assert.ok(fs.existsSync(path.join(plainDir, ".claude", "rules", "core-workflow.md")));
+  assert.ok(fs.existsSync(path.join(plainDir, ".claude", "hooks", "pre-tool-guard.mjs")));
+  assert.ok(fs.existsSync(path.join(plainDir, ".claude", "skills", "audit-diff", "SKILL.md")));
+  assert.equal(fs.existsSync(path.join(plainDir, ".claude", "skills", "scaffold-react-app")), false);
+  const projectClaudeMd = fs.readFileSync(path.join(plainDir, "CLAUDE.md"), "utf8");
+  assert.match(projectClaudeMd, /\/audit-diff/);
+  assert.match(projectClaudeMd, /react-reviewer/);
   assert.ok(fs.existsSync(path.join(plainDir, "src", "features", "home", "components", "HomeView.tsx")));
   assert.equal(fs.existsSync(path.join(plainDir, "src", "app", "router.tsx")), false);
 

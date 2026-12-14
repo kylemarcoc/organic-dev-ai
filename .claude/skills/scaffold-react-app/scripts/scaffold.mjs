@@ -294,6 +294,8 @@ ${routerNote}
 ## Guardrails
 
 - Path-scoped rules live in \`.claude/rules/*.md\`; workflow skills live in \`.claude/skills/\`.
+- Skills: \`/add-feature\` (new vertical slice), \`/audit-diff\` (parallel pre-PR review of changed files), \`/check-responsive\` (320–1280px viewport scan).
+- Read-only review agents in \`.claude/agents/\`: \`react-reviewer\`, \`security-a11y-auditor\`, \`ui-ux-reviewer\`, \`test-reviewer\`.
 - Deterministic hooks in \`.claude/settings.json\` enforce git/\`.env\` safety, static guardrails, layer boundaries, and local ESLint/\`tsc\` checks after edits.
 `;
 }
@@ -800,15 +802,20 @@ test("renders root heading", async ({ page }) => {
   return files;
 }
 
-function copyDirectoryRecursive(srcDir, destDir) {
+// Kit paths (relative to `.claude/`, POSIX separators) that make no sense inside a generated app:
+// the scaffold skill only runs against an empty directory.
+const KIT_COPY_EXCLUDES = new Set(["settings.local.json", "skills/scaffold-react-app"]);
+
+function copyDirectoryRecursive(srcDir, destDir, relDir = "") {
   fs.mkdirSync(destDir, { recursive: true });
   const entries = fs.readdirSync(srcDir, { withFileTypes: true });
   for (const entry of entries) {
-    if (entry.name === "settings.local.json") continue;
+    const relPath = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (KIT_COPY_EXCLUDES.has(relPath)) continue;
     const srcPath = path.join(srcDir, entry.name);
     const destPath = path.join(destDir, entry.name);
     if (entry.isDirectory()) {
-      copyDirectoryRecursive(srcPath, destPath);
+      copyDirectoryRecursive(srcPath, destPath, relPath);
     } else if (entry.isFile()) {
       fs.copyFileSync(srcPath, destPath);
     }
