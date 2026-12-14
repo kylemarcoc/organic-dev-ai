@@ -90,6 +90,7 @@ const TS_ONLY_RE = /\.(?:ts|tsx|mts|cts)$/i;
 const JSX_TSX_RE = /\.(?:tsx|jsx)$/i;
 const HTML_RE = /\.html$/i;
 const CSS_RE = /\.(?:css|scss|sass|less)$/i;
+const VIEWPORT_META_RE = /<meta\b[^>]*\bname\s*=\s*["']?viewport\b/i;
 const ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
 const PACKAGE_JSON_RE = /(?:^|\/)package\.json$/i;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
@@ -3330,6 +3331,21 @@ export function evaluatePostEdit(filePath, content) {
         hit.lineIndex,
         'External `<script src="...">` without `type="module"`, `defer`, or `async` blocks HTML parsing and delays LCP.',
         'Add `type="module"`, `defer`, or `async` to external scripts in HTML.',
+      );
+    }
+
+    // 22. no-missing-viewport-meta (Tier 2: warn, ui-ux.md) — full `index.html` documents only
+    const isIndexHtml = /(?:^|\/)index\.html$/i.test(normalized);
+    const joinedHtml = maskedLines.join("\n");
+    if (isIndexHtml && /<(?:html|head)(?=[\s>])/i.test(joinedHtml) && !VIEWPORT_META_RE.test(joinedHtml)) {
+      const headIdx = maskedLines.findIndex((line) => /<head(?=[\s>])/i.test(line));
+      record(
+        "warn",
+        "no-missing-viewport-meta",
+        "ui-ux.md",
+        Math.max(0, headIdx),
+        "`index.html` has no `<meta name=\"viewport\">`, so phones render the app as a zoomed-out ~980px desktop page.",
+        'Add `<meta name="viewport" content="width=device-width, initial-scale=1">` inside `<head>`.',
       );
     }
   }

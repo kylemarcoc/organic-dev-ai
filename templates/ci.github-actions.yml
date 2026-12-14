@@ -46,7 +46,9 @@ jobs:
       # - name: Dead code & unused exports check
       #   run: npx knip
 
-  # Optional: enable once Playwright E2E tests are present
+  # Optional: enable once Playwright E2E tests are present. Start from `templates/playwright.config.ts`
+  # (mobile-320, mobile, and desktop projects) and `templates/responsive.spec.ts` (no horizontal
+  # overflow on main routes at each project's viewport), and add `"test:e2e": "playwright test"`.
   # e2e:
   #   name: Playwright E2E
   #   runs-on: ubuntu-latest
@@ -60,3 +62,8 @@ jobs:
   #     - run: npm ci
   #     - run: npx playwright install --with-deps chromium
   #     - run: npm run test:e2e
+  #     - uses: actions/upload-artifact@v4
+  #       if: failure()
+  #       with:
+  #         name: playwright-report
+  #         path: playwright-report/

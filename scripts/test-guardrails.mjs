@@ -29,6 +29,14 @@ import {
   parseScanArgs,
   scanFiles,
 } from "../.claude/skills/audit-diff/scripts/static-scan.mjs";
+import {
+  classifyPageMetrics,
+  DEFAULT_VIEWPORTS,
+  findLocalPlaywright,
+  formatViewportReport,
+  parseViewportArgs,
+  resolveRouteUrl,
+} from "../.claude/skills/check-responsive/scripts/viewport-scan.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
 import { validateRepository } from "./validate-rules.mjs";
 
@@ -2464,6 +2472,277 @@ test("audit-diff static-scan reports hook findings for worktree, staged, and bas
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /1 file\(s\) scanned, 0 blocking/);
   assert.equal(cli("--nope").status, 2);
+});
+
+test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and missing viewport meta", () => {
+  const layout = [
+    "export function Layout() {",
+    "  return (",
+    '    <div className="w-[1200px] p-4">',
+    '      <aside className="md:w-[400px] w-full" />',
+    '      <section className="min-w-[800px]" />',
+    '      <div className="w-[480px] max-w-full" />',
+    '      <div className="overflow-x-auto">',
+    '        <table className="min-w-[900px]" />',
+    "      </div>",
+    '      <p className="w-[320px] max-w-[1200px]" />',
+    '      <ul className="grid grid-cols-4 gap-4" />',
+    '      <ul className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4" />',
+    '      <ul className="grid grid-cols-3 lg:grid-cols-6" />',
+    '      <ul className="grid grid-cols-2" />',
+    "      {/* guardrail-ignore no-unresponsive-grid-cols: seven-day calendar week */}",
+    '      <ol className="grid grid-cols-7" />',
+    "      <ul",
+    "        className={cn(",
+    '          "grid grid-cols-3 gap-2",',
+    '          "lg:grid-cols-6",',
+    "        )}",
+    "      />",
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const res = evaluatePostEdit("src/shared/ui/Layout.tsx", layout);
+  assert.deepEqual(res.blocking, []);
+  const widths = res.warnings.filter((w) => w.ruleId === "no-fixed-pixel-width");
+  assert.deepEqual(widths.map((w) => w.line), [3, 5]);
+  assert.ok(widths.every((w) => w.sourceRule === "tailwind-css.md"));
+  const grids = res.warnings.filter((w) => w.ruleId === "no-unresponsive-grid-cols");
+  assert.deepEqual(grids.map((w) => w.line), [11]);
+
+  // Test files are exempt
+  const testRes = evaluatePostEdit("src/shared/ui/Layout.test.tsx", layout);
+  assert.equal(testRes.warnings.filter((w) => w.ruleId === "no-fixed-pixel-width").length, 0);
+
+  // index.html without a viewport meta warns on <head>; commented-out meta does not count
+  const htmlMissing = [
+    "<!doctype html>",
+    '<html lang="en">',
+    "  <head>",
+    '    <!-- <meta name="viewport" content="width=device-width"> -->',
+    "    <title>App</title>",
+    "  </head>",
+    "</html>",
+  ].join("\n");
+  const missing = evaluatePostEdit("index.html", htmlMissing).warnings.filter((w) => w.ruleId === "no-missing-viewport-meta");
+  assert.deepEqual(missing.map((w) => [w.line, w.sourceRule]), [[3, "ui-ux.md"]]);
+
+  const htmlOk = htmlMissing.replace("<!-- <meta", "<meta").replace("> -->", ">");
+  assert.equal(evaluatePostEdit("index.html", htmlOk).warnings.filter((w) => w.ruleId === "no-missing-viewport-meta").length, 0);
+  const ignored = htmlMissing.replace(
+    "  <head>",
+    "  <!-- guardrail-ignore no-missing-viewport-meta: embedded widget iframe document -->\n  <head>",
+  );
+  assert.equal(evaluatePostEdit("index.html", ignored).warnings.filter((w) => w.ruleId === "no-missing-viewport-meta").length, 0);
+  // Partial HTML fragments and other HTML files are not checked
+  assert.equal(evaluatePostEdit("public/partial.html", htmlMissing).warnings.filter((w) => w.ruleId === "no-missing-viewport-meta").length, 0);
+});
+
+const FAKE_PLAYWRIGHT_INDEX = `"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixture.json"), "utf8"));
+const log = (entry) => fs.appendFileSync(path.join(__dirname, "calls.log"), JSON.stringify(entry) + "\\n");
+exports.chromium = {
+  async launch() {
+    if (fixture.launchError) throw new Error(fixture.launchError);
+    return {
+      async newContext(opts) {
+        log({ context: opts });
+        const width = opts.viewport.width;
+        return {
+          async newPage() {
+            return {
+              async goto(url) {
+                if (fixture.gotoError) throw new Error(fixture.gotoError);
+                const status = (fixture.status || {})[new URL(url).pathname] || 200;
+                return { status: () => status };
+              },
+              async waitForLoadState() {},
+              async screenshot(opts) { fs.writeFileSync(opts.path, "png"); },
+              async evaluate() { return fixture.metrics[String(width)] || fixture.metrics.default; },
+            };
+          },
+          async close() {},
+        };
+      },
+      async close() {},
+    };
+  },
+};
+`;
+
+function installFakePlaywright(dir, packageName, fixture) {
+  const pkgDir = path.join(dir, "node_modules", ...packageName.split("/"));
+  fs.mkdirSync(pkgDir, { recursive: true });
+  fs.writeFileSync(path.join(pkgDir, "package.json"), JSON.stringify({ name: packageName, version: "0.0.0", main: "index.js" }));
+  fs.writeFileSync(path.join(pkgDir, "index.js"), FAKE_PLAYWRIGHT_INDEX);
+  const setFixture = (next) => fs.writeFileSync(path.join(pkgDir, "fixture.json"), JSON.stringify(next));
+  setFixture(fixture);
+  return { pkgDir, setFixture };
+}
+
+test("check-responsive viewport-scan parses args, classifies metrics, and formats static-scan style output", () => {
+  const parsed = parseViewportArgs(["--url", "http://localhost:5173/app/", "/", "/settings", "/"]);
+  assert.equal(parsed.baseUrl, "http://localhost:5173");
+  assert.deepEqual(parsed.routes, ["/", "/settings"]);
+  assert.deepEqual(parsed.viewports, DEFAULT_VIEWPORTS);
+  assert.deepEqual(DEFAULT_VIEWPORTS, [320, 375, 768, 1280]);
+  assert.equal(parsed.outDir, null);
+  assert.equal(parsed.json, false);
+  assert.deepEqual(parseViewportArgs(["--url", "https://x.test", "--viewports", "1280, 320,320"]).viewports, [320, 1280]);
+  assert.deepEqual(parseViewportArgs(["--url", "http://localhost:3000"]).routes, ["/"]);
+
+  assert.throws(() => parseViewportArgs([]), /--url <base-url>` is required/);
+  assert.throws(() => parseViewportArgs(["--url"]), /requires a value/);
+  assert.throws(() => parseViewportArgs(["--url", "file:///etc/passwd"]), /http or https/);
+  assert.throws(() => parseViewportArgs(["--url", "http://user:pw@localhost"]), /credentials/);
+  assert.throws(() => parseViewportArgs(["--url", "not a url"]), /Invalid --url/);
+  assert.throws(() => parseViewportArgs(["--url", "http://localhost", "//evil.test/x"]), /single `\/`/);
+  assert.throws(() => parseViewportArgs(["--url", "http://localhost", "https://evil.test"]), /single `\/`/);
+  assert.throws(() => parseViewportArgs(["--url", "http://localhost", "/\\evil.test"]), /single `\/`/);
+  assert.throws(() => parseViewportArgs(["--url", "http://localhost", "--viewports", "320,abc"]), /Invalid viewport width/);
+  assert.throws(() => parseViewportArgs(["--url", "http://localhost", "--viewports", "50"]), /between/);
+  assert.throws(() => parseViewportArgs(["--url", "http://localhost", "--full"]), /Unknown option/);
+  assert.equal(resolveRouteUrl("http://localhost:5173", "/a?b=1#c"), "http://localhost:5173/a?b=1#c");
+
+  // Mobile layout viewport wider than the device means a missing meta viewport (reported instead of overflow)
+  const metaMissing = classifyPageMetrics(
+    { clientWidth: 980, scrollWidth: 980, elementOverflows: [], elementOverflowCount: 0, smallTargets: [], smallTargetCount: 0 },
+    { width: 320, mobile: true },
+  );
+  assert.deepEqual(metaMissing.map((f) => [f.severity, f.ruleId]), [["block", "viewport-meta-missing"]]);
+
+  const metrics = {
+    clientWidth: 320,
+    scrollWidth: 540,
+    elementOverflows: [{ element: 'div.grid.grid-cols-4 "Plans"', left: 16, right: 540 }],
+    elementOverflowCount: 3,
+    smallTargets: [{ element: 'button "Close"', width: 16, height: 16 }],
+    smallTargetCount: 1,
+  };
+  const findings = classifyPageMetrics(metrics, { width: 320, mobile: true });
+  assert.deepEqual(
+    findings.map((f) => [f.severity, f.ruleId, f.sourceRule]),
+    [
+      ["block", "viewport-page-overflow", "ui-ux.md"],
+      ["warn", "viewport-element-overflow", "ui-ux.md"],
+      ["warn", "viewport-small-target", "accessibility.md"],
+    ],
+  );
+  assert.match(findings[1].message, /\(\+2 more\)/);
+  assert.equal(classifyPageMetrics({ ...metrics, scrollWidth: 320, elementOverflows: [], smallTargets: [] }, { width: 320, mobile: true }).length, 0);
+
+  const report = formatViewportReport({
+    skipped: false,
+    routes: ["/"],
+    viewports: [320, 375],
+    findings: [
+      { ...findings[2], route: "/", widths: [320, 375] },
+      { ...findings[0], route: "/", widths: [320] },
+    ],
+    screenshots: [{ route: "/", width: 320, path: "/tmp/shots/01-root-320px.png" }],
+    blockingCount: 1,
+    warningCount: 1,
+  });
+  const lines = report.trimEnd().split("\n");
+  assert.match(lines[0], /^Viewport scan: 1 route\(s\) x 2 viewport\(s\) \(320, 375px\), 1 blocking, 1 warning\(s\)\.$/);
+  assert.match(lines[1], /^\[BLOCK\]\[viewport-page-overflow \| ui-ux\.md\] \/ @320px: Page scrolls horizontally .* Fix: /);
+  assert.match(lines[2], /^\[WARN\]\[viewport-small-target \| accessibility\.md\] \/ @320,375px: `button "Close"` is 16x16px/);
+  assert.equal(lines[3], "[SCREENSHOT] / @320px: /tmp/shots/01-root-320px.png");
+  assert.equal(formatViewportReport({ skipped: true, reason: "nope" }), "[SKIPPED] Viewport scan: nope\n");
+});
+
+test("check-responsive viewport-scan skips without local Playwright and runs the repo's own install", (t) => {
+  const scriptPath = path.join(REPO_ROOT, ".claude", "skills", "check-responsive", "scripts", "viewport-scan.mjs");
+  const cli = (...args) => spawnSync(process.execPath, [scriptPath, ...args], { encoding: "utf8", timeout: 30_000 });
+
+  // No Playwright anywhere up to the git root: clean skip, exit 0, no screenshot dir created
+  const empty = makeTempDir(t, "organic-viewport-empty-");
+  spawnSync("git", ["init", "-q"], { cwd: empty });
+  assert.equal(findLocalPlaywright(empty), null);
+  const outDir = path.join(empty, "shots");
+  const skipped = cli("--url", "http://localhost:5173", "--root", empty, "--out", outDir);
+  assert.equal(skipped.status, 0, skipped.stderr);
+  assert.match(skipped.stdout, /^\[SKIPPED\] Viewport scan: no local Playwright install found/);
+  assert.equal(fs.existsSync(outDir), false);
+  const skippedJson = cli("--url", "http://localhost:5173", "--root", empty, "--json");
+  assert.equal(JSON.parse(skippedJson.stdout).skipped, true);
+
+  // Usage errors exit 2 before any Playwright lookup
+  assert.equal(cli("--root", empty).status, 2);
+  assert.equal(cli("--url", "ftp://localhost", "--root", empty).status, 2);
+
+  // Monorepo: `@playwright/test` installed at the git root is found from a nested package
+  const repo = makeTempDir(t, "organic-viewport-repo-");
+  spawnSync("git", ["init", "-q"], { cwd: repo });
+  const appDir = path.join(repo, "apps", "web");
+  fs.mkdirSync(appDir, { recursive: true });
+  const fake = installFakePlaywright(repo, "@playwright/test", {
+    metrics: {
+      320: {
+        clientWidth: 320,
+        scrollWidth: 600,
+        elementOverflows: [{ element: "div.w-[600px]", left: 0, right: 600 }],
+        elementOverflowCount: 1,
+        smallTargets: [{ element: 'button "x"', width: 16, height: 16 }],
+        smallTargetCount: 1,
+      },
+      default: {
+        clientWidth: 375,
+        scrollWidth: 375,
+        elementOverflows: [],
+        elementOverflowCount: 0,
+        smallTargets: [{ element: 'button "x"', width: 16, height: 16 }],
+        smallTargetCount: 1,
+      },
+    },
+    status: { "/missing": 404 },
+  });
+  assert.deepEqual(findLocalPlaywright(appDir), { packageName: "@playwright/test", baseDir: repo });
+
+  const shots = path.join(repo, "shots");
+  const scan = cli("--url", "http://localhost:5173", "/", "/missing", "--viewports", "320,1280", "--root", appDir, "--out", shots);
+  assert.equal(scan.status, 1, scan.stderr);
+  assert.match(scan.stdout, /2 route\(s\) x 2 viewport\(s\) \(320, 1280px\), 1 blocking, 3 warning\(s\)/);
+  assert.match(scan.stdout, /^\[BLOCK\]\[viewport-page-overflow \| ui-ux\.md\] \/ @320px: /m);
+  assert.match(scan.stdout, /^\[WARN\]\[viewport-element-overflow \| ui-ux\.md\] \/ @320px: `div\.w-\[600px\]`/m);
+  // Same element at several widths is reported once with all widths
+  assert.match(scan.stdout, /^\[WARN\]\[viewport-small-target \| accessibility\.md\] \/ @320,1280px: /m);
+  assert.match(scan.stdout, /^\[WARN\]\[viewport-route-error \| error-handling\.md\] \/missing @320,1280px: Route answered HTTP 404/m);
+  const shotLines = scan.stdout.split("\n").filter((l) => l.startsWith("[SCREENSHOT]"));
+  assert.equal(shotLines.length, 4);
+  for (const line of shotLines) {
+    const shotPath = line.slice(line.indexOf(": ") + 2);
+    assert.ok(shotPath.startsWith(shots), shotPath);
+    assert.ok(fs.existsSync(shotPath), shotPath);
+  }
+  assert.ok(fs.existsSync(path.join(shots, "02-missing-1280px.png")));
+
+  // Widths under 1024px are emulated as touch devices
+  const contexts = fs
+    .readFileSync(path.join(fake.pkgDir, "calls.log"), "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l).context);
+  assert.deepEqual(contexts.map((c) => [c.viewport.width, c.isMobile, c.hasTouch]), [[320, true, true], [1280, false, false]]);
+
+  // Clean pages exit 0; JSON output carries screenshot paths
+  const clean = cli("--url", "http://localhost:5173", "--viewports", "1280", "--root", appDir, "--out", shots, "--json");
+  assert.equal(clean.status, 0, clean.stderr);
+  const cleanJson = JSON.parse(clean.stdout);
+  assert.equal(cleanJson.blockingCount, 0);
+  assert.equal(cleanJson.screenshots.length, 1);
+
+  // Missing browser binary is a clean skip; an unreachable server is a load error (exit 2)
+  fake.setFixture({ launchError: "browserType.launch: Executable doesn't exist at /ms-playwright/chromium" });
+  const noBrowser = cli("--url", "http://localhost:5173", "--root", appDir, "--out", shots);
+  assert.equal(noBrowser.status, 0, noBrowser.stderr);
+  assert.match(noBrowser.stdout, /^\[SKIPPED\] .*npx playwright install chromium/);
+  fake.setFixture({ gotoError: "page.goto: net::ERR_CONNECTION_REFUSED", metrics: {} });
+  const down = cli("--url", "http://localhost:5173", "--root", appDir, "--out", shots);
+  assert.equal(down.status, 2);
+  assert.match(down.stderr, /Could not load http:\/\/localhost:5173\/: .*Is the dev server running\?/);
 });
 
 test("validate-rules validates .claude/agents/*.md metadata, index sync, and Stop hook config", (t) => {

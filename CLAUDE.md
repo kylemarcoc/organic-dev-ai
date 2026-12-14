@@ -39,7 +39,8 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | --- | --- | --- |
 | `.claude/skills/scaffold-react-app/SKILL.md` | `/scaffold-react-app` | User-only (`disable-model-invocation: true`) React + Vite + TS + Tailwind v4 + TanStack Query v5 + Zod scaffold backed by `scripts/scaffold.mjs` |
 | `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans, generates (`scripts/create-slice.mjs`), wires, and tests a vertical-slice feature matching host repo conventions |
-| `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel with local verification on git-changed files |
+| `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel with local verification on git-changed files (plus the viewport scan when given an app URL) |
+| `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Renders routes at 320/375/768/1280px with the target repo's local Playwright (`scripts/viewport-scan.mjs`; skips cleanly without it), reports overflow and small targets, and hands screenshots to `ui-ux-reviewer` |
 
 ## Specialized Subagents
 
@@ -62,7 +63,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 
 Full per-hook check lists and opt-out env vars are in `README.md` under "Deterministic Hooks".
 
-Starter static-analysis, CI, formatting, pre-commit, and CSP templates for target repos live in `templates/` (`eslint.config.mjs`, `tsconfig.strict.json`, `ci.github-actions.yml`, `prettierrc.json`, `lefthook.yml`, `security-headers.json`) while keeping this kit zero-dependency.
+Starter static-analysis, CI, E2E, formatting, pre-commit, and CSP templates for target repos live in `templates/` (`eslint.config.mjs`, `tsconfig.strict.json`, `ci.github-actions.yml`, `playwright.config.ts`, `responsive.spec.ts`, `prettierrc.json`, `lefthook.yml`, `security-headers.json`) while keeping this kit zero-dependency.
 
 ## Maintaining This Repository
 

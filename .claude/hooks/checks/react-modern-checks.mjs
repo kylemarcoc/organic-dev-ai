@@ -32,6 +32,24 @@ const VITE_SECRET_DEFINE_RE =
 const UNSTABLE_VIEWPORT_CLASS_RE =
   /(?:^|[\s"'`])(?:(?:[a-z0-9-]+:)*(?:h-screen|min-h-screen|w-screen|z-\[(?:9{3,}|[1-9]\d{3,})\]))(?=[\s"'`]|$)/;
 
+// Class token with its variant chain: `w-[1200px]`, `md:min-w-[800px]`, `hover:grid-cols-4`.
+const FIXED_PX_WIDTH_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?(min-w|w)-\[(\d+(?:\.\d+)?)px\]!?(?=[\s"'`}]|$)/g;
+const GRID_COLS_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?grid-cols-(\d+)!?(?=[\s"'`}]|$)/g;
+// `sm:`..`2xl:`, `min-[...]:`, and container-query `@md:` variants only apply at wider widths.
+const WIDE_BREAKPOINT_VARIANT_RE = /^(?:sm|md|lg|xl|[2-9]xl|min-\[[^\]]+\]|@[^:]+)$/;
+const UNPREFIXED_MAX_WIDTH_RE = /(?:^|[\s"'`{])!?max-w-[^\s"'`}]+/;
+const SCROLL_CONTAINER_RE = /(?:^|[\s"'`{])overflow-(?:x-)?(?:auto|scroll)(?=[\s"'`}]|$)/;
+// Narrowest supported viewport per `ui-ux.md` ("Responsive Behavior").
+const MIN_SUPPORTED_VIEWPORT_PX = 320;
+
+/**
+ * Returns true when a Tailwind variant chain (e.g. `md:hover:`) only applies at a wider breakpoint.
+ * @param {string} chain
+ */
+function hasWideBreakpointVariant(chain) {
+  return chain.split(":").some((variant) => WIDE_BREAKPOINT_VARIANT_RE.test(variant));
+}
+
 const UTC_DATE_SLICE_RE = /\.toISOString\s*\(\s*\)\s*(?:\.\s*slice\s*\(\s*0\s*,\s*10\s*\)|\.\s*split\s*\(\s*["']T["']\s*\)\s*\[\s*0\s*\])/;
 
 const PARAM_PROPERTY_MODIFIERS = new Set(["public", "private", "protected", "readonly"]);
@@ -818,6 +836,52 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
         message: "`toISOString().slice(0, 10)` converts to UTC first, causing off-by-one local calendar date bugs in non-UTC timezones.",
         remediation: "Format local dates with `Intl.DateTimeFormat` or extract local year/month/day explicitly (or document intentional UTC with `guardrail-ignore`).",
       });
+    }
+
+    if (isJsxTsx && !isTestFile) {
+      // Ancestors (scroll containers) open on this or earlier lines.
+      const above = codeLines.slice(Math.max(0, i - 3), i + 1).join("\n");
+      // A class list split across lines (`cn("grid-cols-3",\n "lg:grid-cols-6")`) continues until the next JSX tag.
+      const classContext = [codeLine];
+      for (let j = i + 1; j < Math.min(codeLines.length, i + 3) && !/^\s*<\/?[A-Za-z]/.test(codeLines[j]); j += 1) {
+        classContext.push(codeLines[j]);
+      }
+
+      // 14. no-fixed-pixel-width (Tier 2: warn, tailwind-css.md / ui-ux.md 320px floor)
+      // Skipped when the element caps itself (`max-w-*`) or sits in a scroll container opened just above,
+      // the sanctioned pattern for wide tables and toolbars.
+      for (const m of codeLine.matchAll(FIXED_PX_WIDTH_CLASS_RE)) {
+        const px = Number(m[3]);
+        if (px <= MIN_SUPPORTED_VIEWPORT_PX || hasWideBreakpointVariant(m[1])) continue;
+        if (UNPREFIXED_MAX_WIDTH_RE.test(codeLine) || SCROLL_CONTAINER_RE.test(above)) break;
+        findings.push({
+          severity: "warn",
+          ruleId: "no-fixed-pixel-width",
+          sourceRule: "tailwind-css.md",
+          lineIndex: i,
+          message: `\`${m[2]}-[${m[3]}px]\` applies at every width, so the element overflows viewports narrower than ${m[3]}px (the 320px floor in \`ui-ux.md\`).`,
+          remediation: `Use fluid widths (\`w-full max-w-[${m[3]}px]\`), apply the fixed width from a breakpoint up (\`md:${m[2]}-[${m[3]}px]\`), or wrap wide content in an \`overflow-x-auto\` container.`,
+        });
+        break;
+      }
+
+      // 15. no-unresponsive-grid-cols (Tier 2: warn, tailwind-css.md mobile-first)
+      // Only fully fixed grids: any breakpoint-prefixed `grid-cols-*` in the same class list shows a deliberate mobile choice.
+      for (const m of codeLine.matchAll(GRID_COLS_CLASS_RE)) {
+        const cols = Number(m[2]);
+        if (cols < 3 || hasWideBreakpointVariant(m[1])) continue;
+        const hasResponsiveCols = [...classContext.join("\n").matchAll(GRID_COLS_CLASS_RE)].some((n) => hasWideBreakpointVariant(n[1]));
+        if (hasResponsiveCols) break;
+        findings.push({
+          severity: "warn",
+          ruleId: "no-unresponsive-grid-cols",
+          sourceRule: "tailwind-css.md",
+          lineIndex: i,
+          message: `\`grid-cols-${cols}\` has no breakpoint variants, so phones get ${cols} squeezed columns.`,
+          remediation: `Start mobile-first with fewer columns and add more upward (\`grid-cols-1 sm:grid-cols-2 lg:grid-cols-${cols}\`), or document an intentionally fixed grid (e.g. a calendar) with \`guardrail-ignore\`.`,
+        });
+        break;
+      }
     }
   }
 
