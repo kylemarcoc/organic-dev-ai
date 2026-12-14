@@ -23,6 +23,12 @@ paths:
 - Prefer CSS transitions over keyframe animations for toggled state (open/closed, expanded/collapsed) so a reversal mid-animation continues smoothly from the current position.
 - Clean up any timer that delays an unmount or a hover open/close (cleanup rules live in `react-vite.md`).
 
+## JS Animation Library (`motion`)
+- Reach for `motion` only for what CSS can't do well: layout and shared-element (`layout`/`layoutId`) transitions, exit animations on unmount (`AnimatePresence`), gestures, and scroll-linked motion. Toggled UI state stays on CSS transitions.
+- Import from `motion/react` (and `m` from `motion/react-m`), never the legacy `framer-motion` package name.
+- Mount one shared `LazyMotion` (lazy-loaded features, `strict`) inside `MotionConfig reducedMotion="user"` near the app root, and animate with `m.*` components rather than the full-bundle `motion.*`.
+- Read motion durations and easings from the same theme tokens as CSS transitions instead of hard-coding `transition={{ duration: ... }}` values per component.
+
 ## Hover Feedback
 - Show hover with color, shadow, `ring-*`, `outline-*`, or `transform`; never change border width, font weight, padding, or font size on hover, because the surrounding layout jumps.
 - Reserve border space in the base state (`border-2 border-transparent hover:border-accent`) when hover adds a border.

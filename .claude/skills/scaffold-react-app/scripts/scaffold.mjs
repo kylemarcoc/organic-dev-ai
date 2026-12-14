@@ -3,7 +3,7 @@
  * Deterministic React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod Scaffolder
  *
  * Generates a strict, feature-first (`src/features/`) application skeleton with Vitest,
- * Playwright, strict TypeScript/ESLint configs, and `organic-dev-ai` guardrails.
+ * Playwright + axe accessibility checks, strict TypeScript/ESLint configs, and `organic-dev-ai` guardrails.
  *
  * Usage:
  *   node .claude/skills/scaffold-react-app/scripts/scaffold.mjs <target-dir> [options]
@@ -12,6 +12,7 @@
  *   --name <kebab-name>       Package name (defaults to basename of <target-dir>)
  *   --starter <kebab-name>    Starter feature slice name (default: "home")
  *   --with-router             Include react-router + lazy src/app/router.tsx
+ *   --with-motion             Include motion + a lazy-loaded, reduced-motion-aware MotionProvider
  *   --no-copy-kit             Skip copying .claude/ guardrails from this kit
  *   --kit-root <dir>          Override organic-dev-ai kit root directory
  */
@@ -44,6 +45,7 @@ export function toPascalCase(kebab) {
  *   appName: string,
  *   starterFeature: string,
  *   withRouter: boolean,
+ *   withMotion: boolean,
  *   copyKit: boolean,
  *   kitRoot: string,
  * }}
@@ -53,6 +55,7 @@ export function parseScaffoldArgs(argv) {
   let appName = "";
   let starterFeature = "home";
   let withRouter = false;
+  let withMotion = false;
   let copyKit = true;
   let kitRoot = DEFAULT_KIT_ROOT;
 
@@ -60,6 +63,8 @@ export function parseScaffoldArgs(argv) {
     const arg = argv[i];
     if (arg === "--with-router") {
       withRouter = true;
+    } else if (arg === "--with-motion") {
+      withMotion = true;
     } else if (arg === "--no-copy-kit") {
       copyKit = false;
     } else if (arg === "--name") {
@@ -82,7 +87,7 @@ export function parseScaffoldArgs(argv) {
 
   if (!targetDir) {
     throw new Error(
-      "Usage: node .claude/skills/scaffold-react-app/scripts/scaffold.mjs <target-dir> [--name <app-name>] [--starter <feature>] [--with-router] [--no-copy-kit]",
+      "Usage: node .claude/skills/scaffold-react-app/scripts/scaffold.mjs <target-dir> [--name <app-name>] [--starter <feature>] [--with-router] [--with-motion] [--no-copy-kit]",
     );
   }
 
@@ -94,12 +99,13 @@ export function parseScaffoldArgs(argv) {
     appName: resolvedName,
     starterFeature,
     withRouter,
+    withMotion,
     copyKit,
     kitRoot,
   };
 }
 
-function buildPackageJson(appName, withRouter) {
+function buildPackageJson(appName, withRouter, withMotion) {
   const dependencies = {
     "@base-ui/react": "^1.9.0",
     "@tanstack/react-query": "^5.108.7",
@@ -109,6 +115,9 @@ function buildPackageJson(appName, withRouter) {
   };
   if (withRouter) {
     dependencies["react-router"] = "^8.5.4";
+  }
+  if (withMotion) {
+    dependencies.motion = "^15.0.2";
   }
 
   const sortedDeps = Object.fromEntries(
@@ -133,6 +142,7 @@ function buildPackageJson(appName, withRouter) {
       },
       dependencies: sortedDeps,
       devDependencies: {
+        "@axe-core/playwright": "^4.14.1",
         "@eslint/js": "^10.0.1",
         "@eslint-react/eslint-plugin": "^5.30.9",
         "@playwright/test": "^1.66.0",
@@ -274,9 +284,12 @@ export default defineConfig(
 `;
 }
 
-function buildProjectClaudeMd(appName, withRouter) {
+function buildProjectClaudeMd(appName, withRouter, withMotion) {
   const routerNote = withRouter
     ? "- `src/app/router.tsx` — Route table; `src/app/RootLayout.tsx` — root layout with lazy-loaded views (`React.lazy` + `Suspense`).\n"
+    : "";
+  const motionNote = withMotion
+    ? "- `src/shared/ui/MotionProvider.tsx` — `LazyMotion` (strict, features loaded on demand from `motion-features.ts`) + `MotionConfig reducedMotion=\"user\"`, wired in `providers.tsx`. Animate with `m.*` from `motion/react-m`, never `motion.*` or `framer-motion`.\n"
     : "";
 
   return `# ${appName}
@@ -290,7 +303,7 @@ React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Base UI 
 - \`npm run lint\` — ESLint 10 flat config (TS strict, React Hooks, TanStack Query, jsx-a11y-x, layer boundaries)
 - \`npm test\` — Run Vitest unit and component tests
 - \`npm run build\` — Production typecheck + Vite bundle
-- \`npm run test:e2e\` — Run Playwright E2E specs
+- \`npm run test:e2e\` — Run Playwright E2E specs (including \`@axe-core/playwright\` WCAG 2.2 AA checks)
 
 ## Architecture
 
@@ -298,7 +311,7 @@ React + Vite + TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Base UI 
 - \`src/shared/ui/\` — Styled wrappers over Base UI (\`@base-ui/react\`) primitives (\`Dialog.tsx\`); features compose these instead of importing Base UI directly.
 - \`src/features/<name>/\` — Isolated vertical slices (\`api/\`, \`components/\`, optional \`hooks/\` & \`lib/\`, colocated tests). Never imports from sibling features or \`app/\`.
 - \`src/app/\` — Composition layer (\`App.tsx\`, \`providers.tsx\`).
-${routerNote}
+${routerNote}${motionNote}
 ## Guardrails
 
 - Path-scoped rules live in \`.claude/rules/*.md\`; workflow skills live in \`.claude/skills/\`.
@@ -308,14 +321,14 @@ ${routerNote}
 `;
 }
 
-function buildFiles({ appName, starterFeature, withRouter, kitRoot }) {
+function buildFiles({ appName, starterFeature, withRouter, withMotion, kitRoot }) {
   const starterPascal = toPascalCase(starterFeature);
   const files = new Map();
 
-  files.set("package.json", buildPackageJson(appName, withRouter));
+  files.set("package.json", buildPackageJson(appName, withRouter, withMotion));
   files.set("tsconfig.json", buildTsconfig(kitRoot));
   files.set("eslint.config.mjs", buildEslintConfig(kitRoot));
-  files.set("CLAUDE.md", buildProjectClaudeMd(appName, withRouter));
+  files.set("CLAUDE.md", buildProjectClaudeMd(appName, withRouter, withMotion));
 
   files.set(
     ".env.example",
@@ -632,7 +645,7 @@ export function Dialog({
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
 import { Component, type ErrorInfo, type ReactNode, useState } from "react";
 import { ErrorFallback } from "@/shared/ui/ErrorFallback";
-
+${withMotion ? 'import { MotionProvider } from "@/shared/ui/MotionProvider";\n' : ""}
 interface ErrorBoundaryProps {
   children: ReactNode;
 }
@@ -684,7 +697,7 @@ export function Providers({ children }: ProvidersProps) {
   return (
     <AppErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        {children}
+        ${withMotion ? "<MotionProvider>{children}</MotionProvider>" : "{children}"}
         {import.meta.env.DEV ? <ReactQueryDevtools initialIsOpen={false} /> : null}
       </QueryClientProvider>
     </AppErrorBoundary>
@@ -692,6 +705,43 @@ export function Providers({ children }: ProvidersProps) {
 }
 `,
   );
+
+  if (withMotion) {
+    files.set(
+      "src/shared/ui/MotionProvider.tsx",
+      `import { LazyMotion, MotionConfig } from "motion/react";
+import type { ReactNode } from "react";
+
+// Animation features load in their own chunk after first paint; \`strict\` rejects the
+// heavyweight \`motion.*\` components so every animated element uses \`m.*\` from "motion/react-m".
+const loadMotionFeatures = () => import("./motion-features").then((mod) => mod.motionFeatures);
+
+export interface MotionProviderProps {
+  children: ReactNode;
+}
+
+export function MotionProvider({ children }: MotionProviderProps) {
+  return (
+    <MotionConfig reducedMotion="user">
+      <LazyMotion features={loadMotionFeatures} strict>
+        {children}
+      </LazyMotion>
+    </MotionConfig>
+  );
+}
+`,
+    );
+
+    files.set(
+      "src/shared/ui/motion-features.ts",
+      `import { domMax } from "motion/react";
+
+// \`domMax\` adds layout and shared-element (\`layout\` / \`layoutId\`) animations on top of \`domAnimation\`.
+// Switch to \`domAnimation\` for a smaller chunk if the app never animates layout.
+export const motionFeatures = domMax;
+`,
+    );
+  }
 
   files.set(
     `src/features/${starterFeature}/components/${starterPascal}View.tsx`,
@@ -877,11 +927,21 @@ export function renderWithProviders(
 
   files.set(
     "e2e/smoke.spec.ts",
-    `import { expect, test } from "@playwright/test";
+    `import AxeBuilder from "@axe-core/playwright";
+import { expect, test } from "@playwright/test";
 
 test("renders root heading", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { level: 1, name: "${appName}" })).toBeVisible();
+});
+
+test("has no WCAG 2.2 AA axe violations on the root page", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "${appName}" })).toBeVisible();
+  const results = await new AxeBuilder({ page })
+    .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
+    .analyze();
+  expect(results.violations).toEqual([]);
 });
 `,
   );
@@ -916,6 +976,7 @@ function copyDirectoryRecursive(srcDir, destDir, relDir = "") {
  *   appName?: string,
  *   starterFeature?: string,
  *   withRouter?: boolean,
+ *   withMotion?: boolean,
  *   copyKit?: boolean,
  *   kitRoot?: string,
  * }} options
@@ -926,6 +987,7 @@ export function scaffoldReactApp(options) {
   const appName = options.appName || path.basename(targetDir).toLowerCase();
   const starterFeature = options.starterFeature || "home";
   const withRouter = Boolean(options.withRouter);
+  const withMotion = Boolean(options.withMotion);
   const copyKit = options.copyKit !== false;
   const kitRoot = options.kitRoot ? path.resolve(options.kitRoot) : DEFAULT_KIT_ROOT;
 
@@ -947,7 +1009,7 @@ export function scaffoldReactApp(options) {
 
   fs.mkdirSync(targetDir, { recursive: true });
 
-  const files = buildFiles({ appName, starterFeature, withRouter, kitRoot });
+  const files = buildFiles({ appName, starterFeature, withRouter, withMotion, kitRoot });
   const createdFiles = [];
 
   for (const [relPath, content] of files.entries()) {

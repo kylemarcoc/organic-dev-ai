@@ -1987,7 +1987,7 @@ test("validate-rules validates .claude/skills/*/SKILL.md metadata and index sync
 // Bundled Skill Generator Tests
 // ============================================================================
 
-test("scaffold-react-app script generates a guardrail-clean workspace (with and without router)", (t) => {
+test("scaffold-react-app script generates a guardrail-clean workspace (with and without router/motion)", (t) => {
   const baseDir = makeTempDir(t, "organic-scaffold-");
   const plainDir = path.join(baseDir, "demo-app");
 
@@ -2046,6 +2046,19 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   const indexCss = fs.readFileSync(path.join(plainDir, "src", "styles", "index.css"), "utf8");
   assert.match(indexCss, /isolation:\s*isolate/);
 
+  // axe ships by default so the a11y rules' required E2E check is runnable out of the box
+  assert.ok(plainPkg.devDependencies["@axe-core/playwright"], "scaffold must install @axe-core/playwright");
+  const smokeSpec = fs.readFileSync(path.join(plainDir, "e2e", "smoke.spec.ts"), "utf8");
+  assert.match(smokeSpec, /^import AxeBuilder from "@axe-core\/playwright";$/m);
+  assert.match(smokeSpec, /\.withTags\(\[[^\]]*"wcag22aa"[^\]]*\]\)/);
+  assert.match(smokeSpec, /expect\(results\.violations\)\.toEqual\(\[\]\)/);
+
+  // motion is opt-in: absent without --with-motion
+  assert.equal(plainPkg.dependencies.motion, undefined);
+  assert.equal(fs.existsSync(path.join(plainDir, "src", "shared", "ui", "MotionProvider.tsx")), false);
+  assert.doesNotMatch(providers, /MotionProvider/);
+  assert.doesNotMatch(projectClaudeMd, /MotionProvider/);
+
   // Every generated file must pass post-edit-guard with zero blocking findings and zero warnings
   for (const relPath of plainRes.createdFiles) {
     const absPath = path.join(plainDir, relPath);
@@ -2061,12 +2074,13 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
     /already exists and is not empty/,
   );
 
-  // Router variant
+  // Router + motion variant
   const routerDir = path.join(baseDir, "routed-app");
   const routerRes = scaffoldReactApp({
     targetDir: routerDir,
     starterFeature: "dashboard",
     withRouter: true,
+    withMotion: true,
     copyKit: false,
     kitRoot: REPO_ROOT,
   });
@@ -2077,6 +2091,20 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   );
   const routerPkg = JSON.parse(fs.readFileSync(path.join(routerDir, "package.json"), "utf8"));
   assert.ok(routerPkg.dependencies["react-router"]);
+  assert.ok(routerPkg.dependencies.motion, "--with-motion must install motion");
+  const motionProvider = fs.readFileSync(path.join(routerDir, "src", "shared", "ui", "MotionProvider.tsx"), "utf8");
+  assert.match(motionProvider, /<MotionConfig reducedMotion="user">/);
+  assert.match(motionProvider, /<LazyMotion features=\{loadMotionFeatures\} strict>/);
+  assert.match(motionProvider, /import\("\.\/motion-features"\)/);
+  assert.doesNotMatch(motionProvider, /framer-motion/);
+  assert.match(
+    fs.readFileSync(path.join(routerDir, "src", "shared", "ui", "motion-features.ts"), "utf8"),
+    /^import \{ domMax \} from "motion\/react";$/m,
+  );
+  const routerProviders = fs.readFileSync(path.join(routerDir, "src", "app", "providers.tsx"), "utf8");
+  assert.match(routerProviders, /^import \{ MotionProvider \} from "@\/shared\/ui\/MotionProvider";$/m);
+  assert.match(routerProviders, /<MotionProvider>\{children\}<\/MotionProvider>/);
+  assert.match(fs.readFileSync(path.join(routerDir, "CLAUDE.md"), "utf8"), /MotionProvider\.tsx/);
   for (const relPath of routerRes.createdFiles) {
     const absPath = path.join(routerDir, relPath);
     const check = evaluatePostEdit(absPath, fs.readFileSync(absPath, "utf8"));
