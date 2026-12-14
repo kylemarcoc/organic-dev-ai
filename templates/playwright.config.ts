@@ -1,7 +1,8 @@
 // Starter Playwright config with mobile and desktop projects for React + Vite apps.
 // Copy to `playwright.config.ts` in the target repo root, then install:
 //   npm i -D @playwright/test && npx playwright install --with-deps chromium
-// Pair with `templates/responsive.spec.ts` (copied to `e2e/responsive.spec.ts`).
+// Pair with `templates/responsive.spec.ts` (copied to `e2e/responsive.spec.ts`), and add
+// `playwright-report/` and `test-results/` to `.gitignore`.
 import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 4173;
@@ -36,8 +37,12 @@ export default defineConfig({
   webServer: process.env.PLAYWRIGHT_BASE_URL
     ? undefined
     : {
+        // Swap `npm run` for your package manager (`pnpm`, `yarn`, `bun run`), and adjust the flags if
+        // your `preview` script is not plain `vite preview`.
         command: `npm run build && npm run preview -- --port ${PORT} --strictPort`,
         url: baseURL,
+        // Locally, an already-running server on PORT is reused as-is, even if it serves an older build
+        // or the dev server. Stop it (or set this to `false`) to always test a fresh build. CI always builds.
         reuseExistingServer: !isCI,
         timeout: 120_000,
       },
