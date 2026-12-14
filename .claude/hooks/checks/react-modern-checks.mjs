@@ -857,6 +857,7 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
       for (let j = i + 1; j < Math.min(codeLines.length, i + 3) && !/^\s*<\/?[A-Za-z]/.test(codeLines[j]); j += 1) {
         classContext.push(codeLines[j]);
       }
+      const continuationLinesBelow = classContext.slice(1);
       // When this line continues a class list, its earlier entries sit above, back to the element's opening tag.
       // A line ending in `>` closes a previous element, so its classes are not this element's.
       if (!/^\s*<[A-Za-z]/.test(codeLine)) {
@@ -880,7 +881,18 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
           const fixedPx = /-\[(\d+(?:\.\d+)?)px\]/.exec(n[0]);
           return !fixedPx || Number(fixedPx[1]) <= MIN_SUPPORTED_VIEWPORT_PX;
         });
-        if (hasNarrowWidthOverride || UNPREFIXED_MAX_WIDTH_RE.test(codeLine) || SCROLL_CONTAINER_RE.test(above)) break;
+        // Only this element's own tag counts: a `max-w-*` on a sibling earlier or later on the line does not cap it.
+        // A tag split across lines (`cn("w-[480px]",\n "max-w-full")`) also counts its continuation lines.
+        const tagStart = codeLine.lastIndexOf("<", m.index);
+        const tagEnd = codeLine.indexOf(">", m.index);
+        const ownTag = codeLine.slice(Math.max(0, tagStart), tagEnd === -1 ? undefined : tagEnd);
+        const ownClasses =
+          tagEnd !== -1 && tagStart !== -1
+            ? ownTag
+            : tagStart === -1
+              ? classText
+              : [ownTag, ...continuationLinesBelow].join("\n");
+        if (hasNarrowWidthOverride || UNPREFIXED_MAX_WIDTH_RE.test(ownClasses) || SCROLL_CONTAINER_RE.test(above)) break;
         const scope = hasNarrowBreakpointVariant(m[1]) ? "applies on narrow screens" : "applies at every width";
         findings.push({
           severity: "warn",

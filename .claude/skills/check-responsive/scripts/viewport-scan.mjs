@@ -11,18 +11,21 @@
  *   node .claude/skills/check-responsive/scripts/viewport-scan.mjs --url <base-url> [route ...] [options]
  *
  * Arguments:
- *   --url <base-url>        http(s) origin of the running app, e.g. http://localhost:5173
+ *   --url <base-url>        http(s) URL of the running app, e.g. http://localhost:5173 (loopback hosts only
+ *                           unless --allow-remote is given)
  *   [route ...]             Same-origin paths starting with `/` (default: `/`)
  *
  * Options:
  *   --viewports <list>      Comma-separated CSS widths in px (default: 320,375,768,1280)
  *   --out <dir>             Screenshot directory (default: a new directory in the OS temp dir)
- *   --root <dir>            Repository directory used to find Playwright (default: cwd)
+ *   --root <dir>            Repository directory used to find Playwright (default: cwd). Trusted input:
+ *                           the scan imports Playwright from that directory's node_modules.
+ *   --allow-remote          Allow a non-loopback --url (LAN, preview deploy); only for hosts you trust
  *   --json                  Print the result as JSON instead of a text report
  *
  * Checks per route and viewport (widths below 1024px are emulated as touch devices):
  *   [BLOCK] viewport-meta-missing     Layout viewport ignores the device width (no meta viewport)
- *   [BLOCK] viewport-page-overflow    Page scrolls horizontally (scrollWidth > clientWidth)
+ *   [BLOCK] viewport-page-overflow    Page scrolls horizontally (scrollWidth > clientWidth + 1px rounding)
  *   [WARN]  viewport-element-overflow Outermost element whose box crosses the viewport edge
  *   [WARN]  viewport-small-target     Visible interactive element under 24x24px (WCAG 2.5.8)
  *   [WARN]  viewport-route-error      Route answered with HTTP 4xx/5xx
@@ -56,7 +59,7 @@ export class ViewportScanUsageError extends Error {}
 /**
  * Parses CLI arguments.
  * @param {string[]} argv
- * @returns {{ baseUrl: string, routes: string[], viewports: number[], outDir: string | null, rootDir: string, json: boolean }}
+ * @returns {{ baseUrl: string, routes: string[], viewports: number[], outDir: string | null, rootDir: string, json: boolean, allowRemote: boolean }}
  */
 export function parseViewportArgs(argv) {
   let baseUrl = null;
@@ -65,6 +68,7 @@ export function parseViewportArgs(argv) {
   let outDir = null;
   let rootDir = process.cwd();
   let json = false;
+  let allowRemote = false;
 
   const takeValue = (i, flag) => {
     const value = argv[i + 1];
@@ -76,6 +80,8 @@ export function parseViewportArgs(argv) {
     const arg = argv[i];
     if (arg === "--json") {
       json = true;
+    } else if (arg === "--allow-remote") {
+      allowRemote = true;
     } else if (arg === "--url") {
       baseUrl = takeValue(i, arg);
       i += 1;
@@ -96,14 +102,14 @@ export function parseViewportArgs(argv) {
   }
 
   if (!baseUrl) throw new ViewportScanUsageError("`--url <base-url>` is required (the running dev server).");
-  const base = parseBaseUrl(baseUrl);
+  const base = parseBaseUrl(baseUrl, allowRemote);
   const finalRoutes = routes.length > 0 ? routes : ["/"];
   if (finalRoutes.length > MAX_ROUTES) {
     throw new ViewportScanUsageError(`At most ${MAX_ROUTES} routes may be scanned at once.`);
   }
   for (const route of finalRoutes) resolveRouteUrl(base, route);
 
-  return { baseUrl: base, routes: [...new Set(finalRoutes)], viewports, outDir, rootDir, json };
+  return { baseUrl: base, routes: [...new Set(finalRoutes)], viewports, outDir, rootDir, json, allowRemote };
 }
 
 /**
@@ -125,10 +131,27 @@ function parseViewportList(raw) {
 }
 
 /**
- * @param {string} raw
- * @returns {string} Normalized origin URL.
+ * Returns true for hosts that always resolve to this machine: `localhost`, `*.localhost`
+ * (RFC 6761), `127.0.0.0/8`, and `[::1]`. Expects a WHATWG-normalized `URL#hostname`, so
+ * spellings like `127.1` or `0x7f000001` have already been canonicalized to `127.0.0.1`.
+ * @param {string} hostname
  */
-function parseBaseUrl(raw) {
+export function isLoopbackHost(hostname) {
+  const host = hostname.toLowerCase();
+  return (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "[::1]" ||
+    /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)
+  );
+}
+
+/**
+ * @param {string} raw
+ * @param {boolean} allowRemote
+ * @returns {string} Normalized base URL: origin plus any sub-path (Vite `base`), without a trailing slash.
+ */
+function parseBaseUrl(raw, allowRemote) {
   let url;
   try {
     url = new URL(raw);
@@ -141,7 +164,14 @@ function parseBaseUrl(raw) {
   if (url.username || url.password) {
     throw new ViewportScanUsageError("--url must not embed credentials.");
   }
-  return url.origin;
+  // The scan drives a real browser and saves screenshots, so a prompt-injected URL must not reach
+  // internal services or cloud metadata endpoints without an explicit opt-in.
+  if (!allowRemote && !isLoopbackHost(url.hostname)) {
+    throw new ViewportScanUsageError(
+      `--url host \`${url.hostname}\` is not a loopback address (localhost, 127.x, [::1]). Pass --allow-remote only for a host you trust.`,
+    );
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
 /**
@@ -155,8 +185,10 @@ export function resolveRouteUrl(baseUrl, route) {
   if (!/^\/(?!\/)/.test(route) || /[\s\\]/.test(route)) {
     throw new ViewportScanUsageError(`Route \`${route}\` must be a path starting with a single \`/\`.`);
   }
-  const resolved = new URL(route, baseUrl);
-  if (resolved.origin !== new URL(baseUrl).origin) {
+  // Routes are relative to the base URL's sub-path: `--url http://host/app/` + `/dashboard` -> `/app/dashboard`.
+  const base = new URL(baseUrl);
+  const resolved = new URL(`${base.pathname.replace(/\/+$/, "")}${route}`, base.origin);
+  if (resolved.origin !== base.origin) {
     throw new ViewportScanUsageError(`Route \`${route}\` resolves outside ${baseUrl}.`);
   }
   return resolved.href;
@@ -220,6 +252,40 @@ export async function collectPageMetrics(opts) {
   const isHidden = (el, cs) =>
     cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0" || el.closest('[aria-hidden="true"], [inert]') !== null;
 
+  // An ancestor's `overflow` clips an element only when that ancestor is on the element's containing-block
+  // chain: an absolute dropdown skips non-positioned wrappers up to its positioned ancestor, and a fixed
+  // element escapes everything unless a transform/filter/containment ancestor captures it. `body`/`html`
+  // never count: content cut off by `body { overflow-x: hidden }` is still broken.
+  const clipsOverflow = (s) => ["hidden", "clip", "auto", "scroll"].includes(s.overflowX);
+  const createsContainingBlock = (s) =>
+    s.transform !== "none" ||
+    s.perspective !== "none" ||
+    s.filter !== "none" ||
+    (Boolean(s.backdropFilter) && s.backdropFilter !== "none") ||
+    /\b(?:layout|paint|strict|content)\b/.test(s.contain || "") ||
+    (Boolean(s.containerType) && s.containerType !== "normal") ||
+    /\b(?:transform|perspective|filter)\b/.test(s.willChange || "");
+  const containingBlockOf = (node, position) => {
+    if (position !== "absolute" && position !== "fixed") return node.parentElement;
+    for (let a = node.parentElement; a && a !== root; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if ((position === "absolute" && s.position !== "static") || createsContainingBlock(s)) return a;
+    }
+    return null;
+  };
+  const isClippedByAncestor = (el, cs) => {
+    let node = el;
+    let position = cs.position;
+    for (;;) {
+      const cb = containingBlockOf(node, position);
+      if (!cb || cb === document.body || cb === root) return false;
+      const s = getComputedStyle(cb);
+      if (clipsOverflow(s)) return true;
+      node = cb;
+      position = s.position;
+    }
+  };
+
   // Outermost elements whose box crosses the viewport edge and is not clipped by a scroll/clip container.
   const overflowing = new Set();
   const elementOverflows = [];
@@ -233,14 +299,7 @@ export async function collectPageMetrics(opts) {
     if (isHidden(el, cs)) continue;
     const fullyOffscreen = r.right <= 0 || r.left >= vw;
     if (fullyOffscreen && (cs.position === "fixed" || cs.position === "absolute")) continue;
-    let clipped = false;
-    for (let a = el.parentElement; a && a !== document.body && a !== root; a = a.parentElement) {
-      if (["hidden", "clip", "auto", "scroll"].includes(getComputedStyle(a).overflowX)) {
-        clipped = true;
-        break;
-      }
-    }
-    if (clipped) continue;
+    if (isClippedByAncestor(el, cs)) continue;
     overflowing.add(el);
     if (el.parentElement && overflowing.has(el.parentElement)) continue;
     elementOverflowCount += 1;
@@ -319,7 +378,8 @@ export function classifyPageMetrics(metrics, ctx) {
       message: `Layout viewport is ${metrics.clientWidth}px on a ${ctx.width}px touch screen, so the page renders zoomed out.`,
       remediation: 'Add `<meta name="viewport" content="width=device-width, initial-scale=1">` to `index.html`.',
     });
-  } else if (metrics.scrollWidth > metrics.clientWidth) {
+  } else if (metrics.scrollWidth > metrics.clientWidth + 1) {
+    // 1px tolerance: subpixel layout can round `scrollWidth` up by one without any visible scroll.
     findings.push({
       severity: "block",
       ruleId: "viewport-page-overflow",

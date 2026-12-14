@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
 
 import { evaluatePostEdit } from "../.claude/hooks/post-edit-guard.mjs";
 import {
@@ -31,9 +32,11 @@ import {
 } from "../.claude/skills/audit-diff/scripts/static-scan.mjs";
 import {
   classifyPageMetrics,
+  collectPageMetrics,
   DEFAULT_VIEWPORTS,
   findLocalPlaywright,
   formatViewportReport,
+  isLoopbackHost,
   parseViewportArgs,
   resolveRouteUrl,
 } from "../.claude/skills/check-responsive/scripts/viewport-scan.mjs";
@@ -2503,6 +2506,9 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
     // ...but a fixed width that only applies on narrow screens is the overflow itself.
     '      <div className="max-md:w-[800px]" />',
     '      <ul className="grid grid-cols-3 max-sm:grid-cols-1" />',
+    // A sibling's `max-w-*` on the same line does not cap this element; its own does.
+    '      <p className="max-w-prose">a</p><div className="w-[900px]">b</div>',
+    '      <p className="w-[200px]">a</p><div className="w-[900px] max-w-full">b</div>',
     // A responsive variant earlier in the same multi-line class list counts...
     "      <ul",
     "        className={cn(",
@@ -2515,6 +2521,15 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
     "      <ul",
     '        className="grid grid-cols-5"',
     "      />",
+    // A `max-w-*` later in the element's own multi-line class list caps it...
+    "      <div",
+    "        className={cn(",
+    '          "w-[480px]",',
+    '          "max-w-full",',
+    "        )}",
+    "      />",
+    // ...while a single-line tag still needs its own cap.
+    '      <div className="w-[640px]" />',
     "    </div>",
     "  );",
     "}",
@@ -2522,11 +2537,11 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
   const res = evaluatePostEdit("src/shared/ui/Layout.tsx", layout);
   assert.deepEqual(res.blocking, []);
   const widths = res.warnings.filter((w) => w.ruleId === "no-fixed-pixel-width");
-  assert.deepEqual(widths.map((w) => w.line), [3, 5, 24]);
+  assert.deepEqual(widths.map((w) => w.line), [3, 5, 24, 26, 44]);
   assert.ok(widths.every((w) => w.sourceRule === "tailwind-css.md"));
   assert.match(widths[2].message, /`max-md:w-\[800px\]` applies on narrow screens/);
   const grids = res.warnings.filter((w) => w.ruleId === "no-unresponsive-grid-cols");
-  assert.deepEqual(grids.map((w) => w.line), [11, 34]);
+  assert.deepEqual(grids.map((w) => w.line), [11, 36]);
 
   // Test files are exempt
   const testRes = evaluatePostEdit("src/shared/ui/Layout.test.tsx", layout);
@@ -2554,6 +2569,131 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
   assert.equal(evaluatePostEdit("index.html", ignored).warnings.filter((w) => w.ruleId === "no-missing-viewport-meta").length, 0);
   // Partial HTML fragments and other HTML files are not checked
   assert.equal(evaluatePostEdit("public/partial.html", htmlMissing).warnings.filter((w) => w.ruleId === "no-missing-viewport-meta").length, 0);
+
+  const withMeta = (meta) => htmlMissing.replace('    <!-- <meta name="viewport" content="width=device-width"> -->', meta);
+  const htmlRule = (html, ruleId, file = "index.html") =>
+    evaluatePostEdit(file, html).warnings.filter((w) => w.ruleId === ruleId).map((w) => [w.line, w.sourceRule]);
+  // Only a whole `name="viewport"` attribute counts as the viewport meta
+  assert.deepEqual(htmlRule(withMeta('    <meta data-name="viewport" content="width=device-width">'), "no-missing-viewport-meta"), [[3, "ui-ux.md"]]);
+  assert.deepEqual(htmlRule(withMeta('    <meta name="viewport-fit" content="width=device-width">'), "no-missing-viewport-meta"), [[3, "ui-ux.md"]]);
+  assert.deepEqual(htmlRule(withMeta("    <meta name=viewport content=width=device-width>"), "no-missing-viewport-meta"), []);
+  assert.deepEqual(
+    htmlRule(withMeta('    <META\n      CONTENT="initial-scale=1, WIDTH=device-width"\n      NAME="VIEWPORT">'), "no-missing-viewport-meta"),
+    [],
+  );
+  // A viewport meta without `width=device-width` warns on the meta line
+  const fixedWidth = htmlRule(withMeta('    <meta name="viewport" content="width=1024">'), "no-missing-viewport-meta");
+  assert.deepEqual(fixedWidth, [[4, "ui-ux.md"]]);
+  assert.match(
+    evaluatePostEdit("index.html", withMeta('    <meta name="viewport" content="width=1024">')).warnings.find((w) => w.ruleId === "no-missing-viewport-meta").message,
+    /does not set `width=device-width`/,
+  );
+
+  // Zoom blocking (axe meta-viewport thresholds) warns in any HTML document
+  const zoom = (content, file) => htmlRule(withMeta(`    <meta name="viewport" content="${content}">`), "no-zoom-disabled-viewport", file);
+  assert.deepEqual(zoom("width=device-width, initial-scale=1, user-scalable=no"), [[4, "accessibility.md"]]);
+  assert.deepEqual(zoom("width=device-width, user-scalable=0"), [[4, "accessibility.md"]]);
+  assert.deepEqual(zoom("width=device-width, maximum-scale=1"), [[4, "accessibility.md"]]);
+  assert.deepEqual(zoom("width=device-width, maximum-scale=1.5", "public/embed.html"), [[4, "accessibility.md"]]);
+  assert.deepEqual(zoom("width=device-width, maximum-scale=2"), []);
+  assert.deepEqual(zoom("width=device-width, initial-scale=1, user-scalable=yes"), []);
+  const zoomIgnored = withMeta(
+    '    <!-- guardrail-ignore no-zoom-disabled-viewport: kiosk display without touch -->\n    <meta name="viewport" content="width=device-width, user-scalable=no">',
+  );
+  assert.deepEqual(htmlRule(zoomIgnored, "no-zoom-disabled-viewport"), []);
+});
+
+/**
+ * Runs the in-page `collectPageMetrics` (re-evaluated from its source, as Playwright serializes it)
+ * against a minimal stub DOM: each node is `{ id, parent?, rect: [left, right], style? }`.
+ */
+async function collectMetricsInStubDom(nodes, { vw = 320, bodyStyle = {} } = {}) {
+  const baseStyle = {
+    display: "block",
+    visibility: "visible",
+    opacity: "1",
+    position: "static",
+    overflowX: "visible",
+    transform: "none",
+    perspective: "none",
+    filter: "none",
+    backdropFilter: "none",
+    contain: "none",
+    containerType: "normal",
+    willChange: "auto",
+    clipPath: "none",
+    clip: "auto",
+  };
+  const root = { tagName: "HTML", parentElement: null, style: {}, clientWidth: vw, scrollWidth: vw };
+  const body = { tagName: "BODY", parentElement: root, style: bodyStyle };
+  const byId = new Map();
+  const elements = nodes.map((spec) => {
+    const el = {
+      tagName: "DIV",
+      id: spec.id,
+      className: "",
+      style: spec.style ?? {},
+      textContent: "",
+      getAttribute: () => null,
+      closest: () => null,
+      matches: () => false,
+      getBoundingClientRect: () => ({
+        left: spec.rect[0],
+        right: spec.rect[1],
+        top: 0,
+        bottom: 10,
+        width: spec.rect[1] - spec.rect[0],
+        height: 10,
+      }),
+    };
+    byId.set(spec.id, el);
+    return el;
+  });
+  nodes.forEach((spec, idx) => {
+    elements[idx].parentElement = spec.parent ? byId.get(spec.parent) : body;
+  });
+  body.querySelectorAll = () => elements;
+  const document = { documentElement: root, body, querySelectorAll: () => [] };
+  const getComputedStyle = (el) => ({ ...baseStyle, ...el.style });
+  const fn = vm.runInNewContext(`(${collectPageMetrics.toString()})`, { document, getComputedStyle });
+  // JSON round-trip mirrors Playwright's serialization of `page.evaluate` results across realms.
+  return JSON.parse(JSON.stringify(await fn({ minTarget: 24, maxItems: 10 })));
+}
+
+test("check-responsive collectPageMetrics follows the containing-block chain when deciding what clips an element", async () => {
+  const metrics = await collectMetricsInStubDom(
+    [
+      // Static overflow: reported even though `body` hides horizontal overflow
+      { id: "wide", rect: [0, 600] },
+      // Scroll container around wide content: clipped
+      { id: "scroller", rect: [0, 320], style: { overflowX: "auto" } },
+      { id: "in-scroller", parent: "scroller", rect: [0, 900] },
+      // Absolute dropdown inside a non-positioned overflow-hidden wrapper escapes it
+      { id: "plain-hidden", rect: [0, 320], style: { overflowX: "hidden" } },
+      { id: "escapes-abs", parent: "plain-hidden", rect: [200, 500], style: { position: "absolute" } },
+      // ...but is clipped when the wrapper is its containing block
+      { id: "relative-hidden", rect: [0, 320], style: { position: "relative", overflowX: "hidden" } },
+      { id: "clipped-abs", parent: "relative-hidden", rect: [200, 500], style: { position: "absolute" } },
+      // ...and when an overflow-hidden ancestor contains its positioned containing block
+      { id: "outer-hidden", rect: [0, 320], style: { overflowX: "hidden" } },
+      { id: "inner-relative", parent: "outer-hidden", rect: [0, 320], style: { position: "relative" } },
+      { id: "clipped-via-cb", parent: "inner-relative", rect: [200, 500], style: { position: "absolute" } },
+      // Fixed elements escape overflow ancestors unless a transform captures them
+      { id: "hidden-for-fixed", rect: [0, 320], style: { overflowX: "hidden" } },
+      { id: "escapes-fixed", parent: "hidden-for-fixed", rect: [250, 450], style: { position: "fixed" } },
+      { id: "transformed-hidden", rect: [0, 320], style: { overflowX: "hidden", transform: "translateX(0px)" } },
+      { id: "clipped-fixed", parent: "transformed-hidden", rect: [250, 450], style: { position: "fixed" } },
+      // Fully off-screen positioned drawers are intentional
+      { id: "drawer", rect: [-300, 0], style: { position: "fixed" } },
+    ],
+    { bodyStyle: { overflowX: "hidden" } },
+  );
+  assert.deepEqual(
+    metrics.elementOverflows.map((o) => o.element),
+    ["div#wide", "div#escapes-abs", "div#escapes-fixed"],
+  );
+  assert.equal(metrics.elementOverflowCount, 3);
+  assert.equal(metrics.clientWidth, 320);
 });
 
 const FAKE_PLAYWRIGHT_INDEX = `"use strict";
@@ -2602,13 +2742,28 @@ function installFakePlaywright(dir, packageName, fixture) {
 
 test("check-responsive viewport-scan parses args, classifies metrics, and formats static-scan style output", () => {
   const parsed = parseViewportArgs(["--url", "http://localhost:5173/app/", "/", "/settings", "/"]);
-  assert.equal(parsed.baseUrl, "http://localhost:5173");
+  assert.equal(parsed.baseUrl, "http://localhost:5173/app");
   assert.deepEqual(parsed.routes, ["/", "/settings"]);
   assert.deepEqual(parsed.viewports, DEFAULT_VIEWPORTS);
   assert.deepEqual(DEFAULT_VIEWPORTS, [320, 375, 768, 1280]);
   assert.equal(parsed.outDir, null);
   assert.equal(parsed.json, false);
-  assert.deepEqual(parseViewportArgs(["--url", "https://x.test", "--viewports", "1280, 320,320"]).viewports, [320, 1280]);
+  assert.deepEqual(parseViewportArgs(["--url", "http://localhost", "--viewports", "1280, 320,320"]).viewports, [320, 1280]);
+
+  // Loopback hosts only, unless --allow-remote opts in
+  for (const host of ["localhost", "LOCALHOST", "app.localhost", "127.0.0.1", "127.12.0.9", "[::1]"]) {
+    assert.equal(isLoopbackHost(new URL(`http://${host}:5173`).hostname), true, host);
+  }
+  for (const host of ["localhost.evil.test", "evil-localhost", "10.0.0.5", "169.254.169.254", "[::ffff:127.0.0.1]", "0.0.0.0"]) {
+    assert.equal(isLoopbackHost(new URL(`http://${host}`).hostname), false, host);
+  }
+  assert.equal(parseViewportArgs(["--url", "http://127.1:5173"]).baseUrl, "http://127.0.0.1:5173");
+  assert.equal(parseViewportArgs(["--url", "http://localhost:5173"]).allowRemote, false);
+  assert.throws(() => parseViewportArgs(["--url", "http://169.254.169.254/latest/meta-data"]), /not a loopback address.*--allow-remote/);
+  assert.throws(() => parseViewportArgs(["--url", "https://preview.example.test"]), /not a loopback address/);
+  const remote = parseViewportArgs(["--url", "https://preview.example.test", "--allow-remote"]);
+  assert.equal(remote.baseUrl, "https://preview.example.test");
+  assert.equal(remote.allowRemote, true);
   assert.deepEqual(parseViewportArgs(["--url", "http://localhost:3000"]).routes, ["/"]);
 
   assert.throws(() => parseViewportArgs([]), /--url <base-url>` is required/);
@@ -2623,6 +2778,10 @@ test("check-responsive viewport-scan parses args, classifies metrics, and format
   assert.throws(() => parseViewportArgs(["--url", "http://localhost", "--viewports", "50"]), /between/);
   assert.throws(() => parseViewportArgs(["--url", "http://localhost", "--full"]), /Unknown option/);
   assert.equal(resolveRouteUrl("http://localhost:5173", "/a?b=1#c"), "http://localhost:5173/a?b=1#c");
+  // Apps served under a sub-path (Vite `base`) keep it: routes resolve under the base URL's path.
+  assert.equal(parseViewportArgs(["--url", "http://localhost:4173/app/?x=1#y"]).baseUrl, "http://localhost:4173/app");
+  assert.equal(resolveRouteUrl("http://localhost:4173/app", "/dashboard?tab=2"), "http://localhost:4173/app/dashboard?tab=2");
+  assert.equal(resolveRouteUrl("http://localhost:4173/app", "/"), "http://localhost:4173/app/");
 
   // Mobile layout viewport wider than the device means a missing meta viewport (reported instead of overflow)
   const metaMissing = classifyPageMetrics(
@@ -2650,6 +2809,13 @@ test("check-responsive viewport-scan parses args, classifies metrics, and format
   );
   assert.match(findings[1].message, /\(\+2 more\)/);
   assert.equal(classifyPageMetrics({ ...metrics, scrollWidth: 320, elementOverflows: [], smallTargets: [] }, { width: 320, mobile: true }).length, 0);
+  // 1px subpixel rounding is tolerated; 2px is real overflow
+  const pageOnly = { ...metrics, elementOverflows: [], smallTargets: [] };
+  assert.deepEqual(classifyPageMetrics({ ...pageOnly, scrollWidth: 321 }, { width: 320, mobile: true }), []);
+  assert.deepEqual(
+    classifyPageMetrics({ ...pageOnly, scrollWidth: 322 }, { width: 320, mobile: true }).map((f) => f.ruleId),
+    ["viewport-page-overflow"],
+  );
 
   const report = formatViewportReport({
     skipped: false,

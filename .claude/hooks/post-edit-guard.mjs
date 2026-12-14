@@ -90,7 +90,10 @@ const TS_ONLY_RE = /\.(?:ts|tsx|mts|cts)$/i;
 const JSX_TSX_RE = /\.(?:tsx|jsx)$/i;
 const HTML_RE = /\.html$/i;
 const CSS_RE = /\.(?:css|scss|sass|less)$/i;
-const VIEWPORT_META_RE = /<meta\b[^>]*\bname\s*=\s*["']?viewport\b/i;
+// Whole-attribute matches: `data-name="viewport"` and `name="viewport-x"` are not the viewport meta.
+const META_TAG_RE = /<meta\b[^>]*>/gi;
+const VIEWPORT_NAME_ATTR_RE = /(?<![\w-])name\s*=\s*(?:"viewport"|'viewport'|viewport(?=[\s/>]))/i;
+const CONTENT_ATTR_RE = /(?<![\w-])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i;
 const ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
 const PACKAGE_JSON_RE = /(?:^|\/)package\.json$/i;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
@@ -167,6 +170,28 @@ function hasNoopenerInTagWindow(maskedLines, index) {
  * @param {string[]} maskedLines
  * @returns {Array<{ lineIndex: number }>}
  */
+/**
+ * Finds the first `<meta name="viewport">` outside comments and parses its `content` directives.
+ * @param {string[]} maskedLines HTML lines with comments masked.
+ * @returns {{ lineIndex: number, directives: Map<string, string> } | null}
+ */
+function findViewportMeta(maskedLines) {
+  const joined = maskedLines.join("\n");
+  for (const match of joined.matchAll(META_TAG_RE)) {
+    if (!VIEWPORT_NAME_ATTR_RE.test(match[0])) continue;
+    const contentMatch = CONTENT_ATTR_RE.exec(match[0]);
+    const content = contentMatch ? (contentMatch[1] ?? contentMatch[2] ?? contentMatch[3] ?? "") : "";
+    const directives = new Map();
+    for (const part of content.split(/[,;]/)) {
+      const [key, ...rest] = part.split("=");
+      if (key.trim()) directives.set(key.trim().toLowerCase(), rest.join("=").trim().toLowerCase());
+    }
+    const lineIndex = joined.slice(0, match.index).split("\n").length - 1;
+    return { lineIndex, directives };
+  }
+  return null;
+}
+
 function findRenderBlockingScripts(maskedLines) {
   const joined = maskedLines.join("\n");
   const lineOffsets = [0];
@@ -3334,19 +3359,51 @@ export function evaluatePostEdit(filePath, content) {
       );
     }
 
+    const viewportMeta = findViewportMeta(maskedLines);
+
     // 22. no-missing-viewport-meta (Tier 2: warn, ui-ux.md) — full `index.html` documents only
     const isIndexHtml = /(?:^|\/)index\.html$/i.test(normalized);
-    const joinedHtml = maskedLines.join("\n");
-    if (isIndexHtml && /<(?:html|head)(?=[\s>])/i.test(joinedHtml) && !VIEWPORT_META_RE.test(joinedHtml)) {
-      const headIdx = maskedLines.findIndex((line) => /<head(?=[\s>])/i.test(line));
-      record(
-        "warn",
-        "no-missing-viewport-meta",
-        "ui-ux.md",
-        Math.max(0, headIdx),
-        "`index.html` has no `<meta name=\"viewport\">`, so phones render the app as a zoomed-out ~980px desktop page.",
-        'Add `<meta name="viewport" content="width=device-width, initial-scale=1">` inside `<head>`.',
-      );
+    if (isIndexHtml && /<(?:html|head)(?=[\s>])/i.test(maskedLines.join("\n"))) {
+      if (!viewportMeta) {
+        const headIdx = maskedLines.findIndex((line) => /<head(?=[\s>])/i.test(line));
+        record(
+          "warn",
+          "no-missing-viewport-meta",
+          "ui-ux.md",
+          Math.max(0, headIdx),
+          "`index.html` has no `<meta name=\"viewport\">`, so phones render the app as a zoomed-out ~980px desktop page.",
+          'Add `<meta name="viewport" content="width=device-width, initial-scale=1">` inside `<head>`.',
+        );
+      } else if (viewportMeta.directives.get("width") !== "device-width") {
+        record(
+          "warn",
+          "no-missing-viewport-meta",
+          "ui-ux.md",
+          viewportMeta.lineIndex,
+          "`<meta name=\"viewport\">` does not set `width=device-width`, so phones lay the page out at a fixed or default width.",
+          'Use `content="width=device-width, initial-scale=1"`.',
+        );
+      }
+    }
+
+    // 23. no-zoom-disabled-viewport (Tier 2: warn, accessibility.md) — any HTML document.
+    // Same thresholds as axe-core `meta-viewport`: zoom must reach 200% (WCAG 1.4.4).
+    if (viewportMeta) {
+      const scalable = viewportMeta.directives.get("user-scalable");
+      const maxScaleRaw = viewportMeta.directives.get("maximum-scale");
+      const maxScale = maxScaleRaw === undefined ? Number.NaN : Number.parseFloat(maxScaleRaw);
+      const blocksZoom = scalable === "no" || scalable === "0";
+      const capsZoom = Number.isFinite(maxScale) && maxScale < 2;
+      if (blocksZoom || capsZoom) {
+        record(
+          "warn",
+          "no-zoom-disabled-viewport",
+          "accessibility.md",
+          viewportMeta.lineIndex,
+          `\`<meta name="viewport">\` ${blocksZoom ? `sets \`user-scalable=${scalable}\`` : `caps \`maximum-scale=${maxScaleRaw}\``}, which stops low-vision users from pinch-zooming (WCAG 1.4.4 Resize Text).`,
+          "Remove `user-scalable=no` and `maximum-scale` (or set it to at least 2); fix iOS input auto-zoom with a 16px minimum input font size instead.",
+        );
+      }
     }
   }
 

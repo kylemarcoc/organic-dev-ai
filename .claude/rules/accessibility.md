@@ -28,4 +28,5 @@ paths:
 - Keep composite widget and navigation ARIA state synchronized (`aria-current="page"` on active nav links, `aria-expanded` + `aria-controls` on disclosures/menus, `aria-selected` on tabs).
 - Announce asynchronous status updates (toasts, save confirmations, live filter counts) with `role="status"` / `aria-live="polite"`, and urgent errors with `role="alert"`.
 - Maintain WCAG 2.2 AA standards: minimum AA color contrast, at least `24x24px` interactive touch targets, and `prefers-reduced-motion` (`motion-reduce:`) support.
+- Never disable pinch-zoom: no `user-scalable=no`/`0` or `maximum-scale` below 2 in `<meta name="viewport">` (WCAG 1.4.4 Resize Text, 1.4.10 Reflow). Prevent iOS input auto-zoom with a 16px minimum input font size instead.
 - Verify core views and interactive dialogs with automated accessibility checks (`vitest-axe` in component tests or `@axe-core/playwright` in E2E tests).
