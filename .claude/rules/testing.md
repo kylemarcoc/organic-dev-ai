@@ -25,6 +25,7 @@ paths:
 - Tests must be independent and order-agnostic: reset mocks, storage, DOM state, and Zustand stores (via their `reset()` helpers) between tests.
 - Create a fresh TanStack `QueryClient` per test with `defaultOptions: { queries: { retry: false } }` so cache state never leaks between tests.
 - Never rely on live external networks or arbitrary sleeps (`setTimeout`, `waitForTimeout`). Configure MSW with `onUnhandledRequest: "error"` (or Playwright route interception), use fake timers where needed, and rely on Playwright's auto-waiting web-first assertions (`expect(locator).toBeVisible()`).
+- Keep animated UI deterministic: take screenshots with `animations: "disabled"`, emulate reduced motion (`page.emulateMedia({ reducedMotion: "reduce" })` or `contextOptions`) where motion would make assertions flaky, and advance hover/tooltip delays with fake timers instead of waiting them out.
 
 ## Right Test Layer
 - **Vitest (unit & component)**: Pure functions, validation schemas, custom hooks, and isolated interactive components.

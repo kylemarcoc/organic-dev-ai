@@ -20,6 +20,7 @@ paths:
 - Define every state an interactive control can be in: default, hover, active/pressed, disabled, pending/loading, and selected/current where applicable. Visible focus styles are specified in `accessibility.md`.
 - Show pending work in place (spinner or label change on the triggering control, skeleton in the affected region) rather than blocking the whole screen; duplicate-submit guarding is specified in `react-vite.md`.
 - Explain why a control is disabled when the reason is not obvious (helper text or an adjacent hint), or keep it enabled and validate on use.
+- Transition timing, hover feedback, and tooltip/popover/menu behavior are specified in `motion-interaction.md`.
 
 ## Destructive & Irreversible Actions
 - Require explicit confirmation, or offer an undo window, before deleting, overwriting, or sending anything the user cannot recover.

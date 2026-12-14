@@ -2603,6 +2603,73 @@ test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and
   assert.deepEqual(htmlRule(zoomIgnored, "no-zoom-disabled-viewport"), []);
 });
 
+test("post-edit-guard warns on transition-all, unguarded looping animation, and hover layout shift", () => {
+  const ui = [
+    "export function Card() {",
+    "  return (",
+    "    <div>",
+    '      <div className="transition-all duration-200" />',
+    '      <div className="transition-colors motion-reduce:transition-none" />',
+    '      <span className="animate-bounce" />',
+    '      <span className="motion-safe:animate-bounce" />',
+    '      <span className="animate-ping motion-reduce:animate-none" />',
+    '      <svg className="size-4 animate-spin" />',
+    '      <div className="animate-pulse rounded bg-muted" />',
+    '      <div className="data-[state=open]:animate-in data-[state=closed]:animate-out" />',
+    '      <div className="animate-[wiggle_1s_ease-in-out_infinite]" />',
+    '      <a className="hover:font-bold" />',
+    '      <a className="border-2 border-transparent hover:border-accent" />',
+    '      <a className="hover:border-2" />',
+    '      <a className="group-hover:px-4" />',
+    '      <a className="hover:text-lg" />',
+    '      <a className="hover:text-foreground hover:bg-surface hover:shadow-md hover:scale-105" />',
+    '      <a className="p-2 hover:underline md:hover:border-b-2" />',
+    "      <div",
+    '        className={cn(',
+    '          "animate-bounce",',
+    '          "motion-reduce:animate-none",',
+    "        )}",
+    "      />",
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const res = evaluatePostEdit("src/shared/ui/Card.tsx", ui);
+  assert.deepEqual(res.blocking, []);
+  const rule = (id) => res.warnings.filter((w) => w.ruleId === id);
+  assert.deepEqual(rule("no-transition-all").map((w) => w.line), [4]);
+  assert.deepEqual(rule("no-unguarded-animation").map((w) => w.line), [6, 12]);
+  assert.match(rule("no-unguarded-animation")[0].remediation, /motion-safe:animate-bounce/);
+  assert.deepEqual(rule("no-hover-layout-shift").map((w) => w.line), [13, 15, 16, 17, 19]);
+  assert.ok(
+    [...rule("no-transition-all"), ...rule("no-unguarded-animation"), ...rule("no-hover-layout-shift")].every(
+      (w) => w.sourceRule === "motion-interaction.md",
+    ),
+  );
+
+  // Test files are exempt
+  const testRes = evaluatePostEdit("src/shared/ui/Card.test.tsx", ui);
+  assert.equal(
+    testRes.warnings.filter((w) => /^no-(?:transition-all|unguarded-animation|hover-layout-shift)$/.test(w.ruleId)).length,
+    0,
+  );
+
+  // CSS: `transition: all` and `@apply transition-all` warn; named properties and `allow-discrete` do not
+  const css = [
+    ".a { transition: all 200ms ease; }",
+    ".b { transition-property: all; }",
+    ".c { @apply transition-all duration-200; }",
+    ".d { transition: opacity 200ms, transform 200ms; }",
+    ".e { transition-behavior: allow-discrete; }",
+  ].join("\n");
+  const cssHits = evaluatePostEdit("src/index.css", css).warnings.filter((w) => w.ruleId === "no-transition-all");
+  assert.deepEqual(cssHits.map((w) => [w.line, w.sourceRule]), [
+    [1, "motion-interaction.md"],
+    [2, "motion-interaction.md"],
+    [3, "motion-interaction.md"],
+  ]);
+});
+
 /**
  * Runs the in-page `collectPageMetrics` (re-evaluated from its source, as Playwright serializes it)
  * against a minimal stub DOM: each node is `{ id, parent?, rect: [left, right], style? }`.

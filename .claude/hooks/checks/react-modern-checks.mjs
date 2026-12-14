@@ -1,5 +1,5 @@
 /**
- * Modern React 19, Security/Auth, Accessibility, Layout, TypeScript, and Testing
+ * Modern React 19, Security/Auth, Accessibility, Layout, Motion, TypeScript, and Testing
  * deterministic guardrail checks.
  */
 
@@ -44,6 +44,18 @@ const UNPREFIXED_MAX_WIDTH_RE = /(?:^|[\s"'`{])!?max-w-[^\s"'`}]+/;
 const SCROLL_CONTAINER_RE = /(?:^|[\s"'`{])overflow-(?:x-)?(?:auto|scroll)(?=[\s"'`}]|$)/;
 // Narrowest supported viewport per `ui-ux.md` ("Responsive Behavior").
 const MIN_SUPPORTED_VIEWPORT_PX = 320;
+
+// Motion & interaction checks (`motion-interaction.md`).
+const TRANSITION_ALL_CLASS_RE = /(?:^|[\s"'`{])(?:[^\s"'`:{}]+:)*!?transition-all!?(?=[\s"'`}]|$)/;
+const ANIMATE_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?animate-([^\s"'`}]+?)!?(?=[\s"'`}]|$)/g;
+// Spinners (functional loading feedback), opacity-only `pulse` skeletons, and enter/exit `animate-in`/`-out`
+// (tw-animate-css) are not flagged: the check targets looping or decorative movement.
+const UNFLAGGED_ANIMATIONS = new Set(["none", "spin", "pulse", "in", "out"]);
+const MOTION_VARIANT_RE = /(?:^|[\s"'`{:])motion-(?:safe|reduce):/;
+// `hover:` changes to box size or text metrics reflow neighbors; color-only utilities (`hover:border-accent`) do not.
+const HOVER_LAYOUT_CLASS_RE =
+  /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)+)!?(-?(?:border(?:-[xytrblse])?(?:-\d+)?|font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][xytrblse]?-(?:\d+(?:\.\d+)?|px|\[[^\]\s]+\])|text-(?:xs|sm|base|lg|[2-9]?xl)(?:\/[^\s"'`}]+)?))!?(?=[\s"'`}]|$)/g;
+const HOVER_VARIANT_RE = /^(?:group-|peer-)?hover(?:\/[\w-]+)?$/;
 
 /**
  * Returns true when a Tailwind variant chain (e.g. `md:hover:`) only applies at a wider breakpoint.
@@ -922,6 +934,46 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
           lineIndex: i,
           message: `\`grid-cols-${cols}\` has no breakpoint variants, so phones get ${cols} squeezed columns.`,
           remediation: `Start mobile-first with fewer columns and add more upward (\`grid-cols-1 sm:grid-cols-2 lg:grid-cols-${cols}\`), or document an intentionally fixed grid (e.g. a calendar) with \`guardrail-ignore\`.`,
+        });
+        break;
+      }
+
+      // 16. no-transition-all (Tier 2: warn, motion-interaction.md)
+      if (TRANSITION_ALL_CLASS_RE.test(codeLine)) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-transition-all",
+          sourceRule: "motion-interaction.md",
+          lineIndex: i,
+          message: "`transition-all` animates every changed property, including layout properties (width, padding, height), which causes jank and unintended motion.",
+          remediation: "Name the properties: `transition-colors`, `transition-opacity`, `transition-transform`, or `transition-[opacity,transform]`.",
+        });
+      }
+
+      // 17. no-unguarded-animation (Tier 2: warn, motion-interaction.md / accessibility.md reduced motion)
+      for (const m of codeLine.matchAll(ANIMATE_CLASS_RE)) {
+        if (UNFLAGGED_ANIMATIONS.has(m[2]) || MOTION_VARIANT_RE.test(m[1]) || MOTION_VARIANT_RE.test(classText)) continue;
+        findings.push({
+          severity: "warn",
+          ruleId: "no-unguarded-animation",
+          sourceRule: "motion-interaction.md",
+          lineIndex: i,
+          message: `\`${m[1]}animate-${m[2]}\` keeps moving for users who set \`prefers-reduced-motion: reduce\`.`,
+          remediation: `Apply it only with motion allowed (\`motion-safe:animate-${m[2]}\`) or stop it with \`motion-reduce:animate-none\`.`,
+        });
+        break;
+      }
+
+      // 18. no-hover-layout-shift (Tier 2: warn, motion-interaction.md)
+      for (const m of codeLine.matchAll(HOVER_LAYOUT_CLASS_RE)) {
+        if (!m[1].split(":").some((variant) => HOVER_VARIANT_RE.test(variant))) continue;
+        findings.push({
+          severity: "warn",
+          ruleId: "no-hover-layout-shift",
+          sourceRule: "motion-interaction.md",
+          lineIndex: i,
+          message: `\`${m[1]}${m[2]}\` changes box size or text metrics on hover, so surrounding content jumps.`,
+          remediation: "Show hover with color, shadow, `ring-*`, `outline-*`, or `transform`; reserve border width in the base state (`border-2 border-transparent hover:border-accent`).",
         });
         break;
       }

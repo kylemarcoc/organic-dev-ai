@@ -3024,6 +3024,18 @@ export function evaluatePostEdit(filePath, content) {
       );
     }
 
+    // 10b2. no-transition-all (CSS declarations and `@apply`; JSX classes are checked in react-modern-checks)
+    if (isCss && /(?:\btransition(?:-property)?\s*:\s*all\b|@apply\b[^;]*(?<![\w-])transition-all(?![\w-]))/i.test(codeLine)) {
+      record(
+        "warn",
+        "no-transition-all",
+        "motion-interaction.md",
+        i,
+        "`transition: all` animates every changed property, including layout properties, which causes jank and unintended motion.",
+        "List the properties instead, e.g. `transition-property: opacity, transform` or `transition-colors`.",
+      );
+    }
+
     // 10c. no-outline-none-without-focus
     if (
       (isJsxTsx || isHtml) &&

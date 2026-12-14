@@ -28,5 +28,4 @@ paths:
 - Prevent layout blowout on dynamic/translated text: apply `min-w-0` on flex/grid children containing truncating or wrapping text, `break-words`/`truncate` on long unbroken strings (emails, URLs, IDs), and avoid fixed pixel widths on buttons/labels.
 - Keep stacking predictable with tokenized z-index layers or the native Top Layer (`<dialog>.showModal()`, Popover API) instead of arbitrary `z-[9999]`.
 - Never gate essential controls behind hover-only styles (`group-hover:` without focus-within/tap visibility on touch devices).
-- Animate compositor-friendly properties (`transform`, `opacity`) instead of layout properties (`width`, `height`, `top`, `left`).
-- Focus-visible styles and `motion-reduce:` requirements live in `accessibility.md`.
+- Focus-visible styles and `motion-reduce:` requirements live in `accessibility.md`; animation, transitions, hover feedback, and overlay behavior live in `motion-interaction.md`.
