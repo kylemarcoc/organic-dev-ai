@@ -94,7 +94,7 @@ function runGit(cwd, args) {
  * @returns {string[]}
  */
 export function listDiffFiles(rootDir, target) {
-  const topLevel = runGit(rootDir, ["rev-parse", "--show-toplevel"]).trim();
+  const topLevel = canonicalPath(runGit(rootDir, ["rev-parse", "--show-toplevel"]).trim());
   /** @type {string[]} */
   let relPaths = [];
 
@@ -121,6 +121,18 @@ export function listDiffFiles(rootDir, target) {
 }
 
 /**
+ * Resolves symlinks and Windows 8.3 short names (`RUNNER~1`) so paths from git and the CLI compare equal.
+ * @param {string} p
+ */
+function canonicalPath(p) {
+  try {
+    return fs.realpathSync.native(p);
+  } catch {
+    return path.resolve(p);
+  }
+}
+
+/**
  * Runs the post-edit guardrail checks over each file.
  * @param {string} rootDir
  * @param {string[]} files Absolute paths.
@@ -131,7 +143,8 @@ export function scanFiles(rootDir, files) {
   let scannedFiles = 0;
   let blockingCount = 0;
   let warningCount = 0;
-  const toRel = (abs) => path.relative(rootDir, abs).replace(/\\/g, "/");
+  const root = canonicalPath(rootDir);
+  const toRel = (abs) => path.relative(root, abs).replace(/\\/g, "/");
 
   for (const absPath of files.slice(0, MAX_FILES_TO_CHECK)) {
     let content;
