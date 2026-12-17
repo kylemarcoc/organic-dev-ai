@@ -7,7 +7,7 @@ paths:
 # UI/UX Design Quality
 
 ## Consistency & Reuse
-- Compose shared UI primitives and variants (`src/shared/ui/`) instead of restyling one-off buttons, inputs, cards, or dialogs in features; add a variant to the primitive when a genuinely new style is needed.
+- Compose shared UI primitives and variants (`src/shared/ui/`) instead of restyling one-off buttons, inputs, cards, or dialogs in features; add a variant to the primitive when a new style is needed.
 - Give each view or section one visually primary action; render secondary and tertiary actions with lower-emphasis variants.
 - Take spacing, type sizes, radii, and elevation from the token scale; no near-duplicate values that break visual rhythm (token mechanics: `tailwind-css.md`).
 

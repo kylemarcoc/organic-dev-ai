@@ -30,6 +30,7 @@ Applies to Markdown docs, commit messages, PR titles and bodies, and Claude's re
 - Mark a deliberate use with `<!-- guardrail-ignore <rule-id>: <reason> -->` on the same or the preceding line.
 
 ## Enforcement
-- `no-ai-slop-prose` blocks the phrases under "Never Write" and the opener, closer, and leftover-text patterns: `post-edit-guard` and the Stop gate in `.md`/`.mdx` files, `pre-tool-guard` in `git commit` messages and `gh pr create`/`edit` titles and bodies, and the Stop hook in Claude's last reply (once per turn; send the corrected reply in full).
-- `prose-ai-tell` warns on context-dependent words ("crucial", "pivotal", "moreover", "furthermore", "genuinely", "honestly", "roughly", "foster", "multifaceted", "universally", "leverage", "underscore"), vague attribution, "not X, but Y", em-dash chains, and "In summary," in Markdown and commit/PR text. Replies get Tier 1 only.
+- Two rules block, everywhere prose is checked: `post-edit-guard` and the Stop gate in `.md`/`.mdx` files, `pre-tool-guard` in `git commit` messages and `gh pr create`/`edit` titles and bodies, and the Stop hook in Claude's last reply (once per turn; send the corrected reply in full).
+- `no-ai-slop-prose`: the phrases under "Never Write" and the opener, closer, and leftover-text patterns.
+- `prose-ai-tell`: the overused words ("crucial", "pivotal", "moreover", "furthermore", "genuinely", "honestly", "roughly", "foster", "multifaceted", "universally", "leverage", "underscore"), "experts say"/"studies show", "not a X, but a Y", em-dash chains, and "In summary,". When one is the exact word, keep it with `guardrail-ignore prose-ai-tell: <reason>`.
 - `GUARDRAIL_SKIP_PROSE=1` turns every prose check off. Rule-of-three lists and recap paragraphs are left to review.

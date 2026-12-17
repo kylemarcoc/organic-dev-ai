@@ -9,7 +9,7 @@
  *   (e.g., focused tests `.only`, hardcoded secrets, circular runtime dependencies, layer violations)
  * - Runs local `tsc --noEmit` once per affected `tsconfig.json` project when TS files were modified
  *   so cross-file type errors deferred during mid-refactor edits are caught before stopping
- * - Blocks once when Claude's last reply contains Tier 1 AI-slop prose (`prose-writing.md`), read from
+ * - Blocks once when Claude's last reply contains AI-slop prose (`prose-writing.md`), read from
  *   `last_assistant_message` or the transcript; the loop guard lets the corrected reply through
  * - Reuses the previous `tsc` and ESLint results (pass or fail) when nothing changed since the last Stop:
  *   same HEAD, same changed/deleted file set, same file sizes and mtimes, same tool invocation. The cache
@@ -456,8 +456,8 @@ export function readLastReply(payload) {
 }
 
 /**
- * Tier 1 prose AI-slop in Claude's last reply (`prose-writing.md`). Tier 2 words are not checked:
- * a Stop hook can only pass feedback back by blocking.
+ * Prose AI-slop in Claude's last reply (`prose-writing.md`): the same phrases and words that block
+ * Markdown and commit/PR text.
  * @param {object} payload Stop hook payload
  * @param {NodeJS.ProcessEnv} [env]
  * @returns {string[]}
@@ -466,7 +466,7 @@ export function evaluateReplyProse(payload, env = process.env) {
   if (env.GUARDRAIL_SKIP_STOP === "1" || env.GUARDRAIL_SKIP_PROSE === "1") return [];
   const reply = readLastReply(payload);
   if (!reply.trim()) return [];
-  const findings = findProseIssues(reply, { includeWarnings: false });
+  const findings = findProseIssues(reply);
   if (findings.length === 0) return [];
   return [
     ...describeProseIssues("your last reply", findings),

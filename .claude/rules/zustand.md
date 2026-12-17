@@ -13,7 +13,7 @@ paths:
 ## When to Use Zustand
 - Reserve Zustand for shared client-only UI/app state that distant components coordinate (workspace layout, multi-step drafts, cross-panel selections).
 - Use local `useState` when one component needs the state; shareable UI state belongs in URL search params (`react-router.md`), server state in TanStack Query (`tanstack-query.md`).
-- Keep stores feature-scoped (`src/features/<name>/store/` or `*.store.ts`); promote to `src/shared/store/` only for genuinely cross-cutting app UI state, and never import a sibling feature's store.
+- Keep stores feature-scoped (`src/features/<name>/store/` or `*.store.ts`); promote to `src/shared/store/` only for cross-cutting app UI state, and never import a sibling feature's store.
 
 ## Store Definition & TypeScript (v5)
 - Create stores at module scope (or vanilla `createStore` + React Context for per-subtree/SSR isolation); never call `create(...)` inside a component render body.

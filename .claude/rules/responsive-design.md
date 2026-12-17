@@ -35,7 +35,7 @@ Covers input type, device chrome, zoom, and component width. The 320px floor, vi
 ## Adapting Without Double-Mounting
 - Adapt with CSS (stacking, wrapping, reordering, `hidden`/`block` on purely presentational elements) when both layouts share markup.
 - Never render the same stateful component, form, or landmark twice and hide one per breakpoint (`hidden md:block` + `md:hidden`): both mount, run effects and queries, duplicate IDs and landmarks, and lose state on resize.
-- When the component genuinely differs by device (desktop `Popover`, phone bottom `Sheet`), mount one, chosen by a single `matchMedia` subscription (`useSyncExternalStore` with a fixed server snapshot), never by reading `window.innerWidth` during render or an unthrottled `resize` listener.
+- When the component differs by device (desktop `Popover`, phone bottom `Sheet`), mount one, chosen by a single `matchMedia` subscription (`useSyncExternalStore` with a fixed server snapshot), never by reading `window.innerWidth` during render or an unthrottled `resize` listener.
 - Put wide tables in a focusable `overflow-x-auto` region with an accessible name, or switch to stacked cards on narrow viewports; never let them widen the page.
 
 ## Verification

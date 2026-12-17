@@ -5530,7 +5530,7 @@ test("prepare-release finds VITE_* keys missing from .env.example, and viewport-
   assert.match(axeFindings[1].message, /2 element\(s\)/);
 });
 
-test("prose checks block stock LLM phrases, warn on context-dependent words, and skip code, quotes, and comments", () => {
+test("prose checks block stock LLM phrases and overused words, and skip code, quotes, and comments", () => {
   const md = [
     "# Release notes",
     "",
@@ -5556,21 +5556,22 @@ test("prose checks block stock LLM phrases, warn on context-dependent words, and
     "<!-- guardrail-ignore no-ai-slop-prose: quoting a customer email verbatim -->",
     "I hope this email finds you well.",
     "The kit has roughly 40 rules, which is a good question to ask about scope.",
+    "It is not ready, but it compiles.",
+    "<!-- guardrail-ignore prose-ai-tell: the precise word for a mandatory step -->",
+    "This step is crucial: skipping it corrupts the cache.",
   ].join("\n");
 
   const res = evaluatePostEdit("docs/release-notes.md", md);
   assert.equal(res.skipped, false);
-  assert.deepEqual(res.blocking.map((f) => f.line), [3, 4, 5, 6, 7, 8, 9, 10]);
-  assert.deepEqual(res.warnings.map((f) => f.line), [11, 12, 13, 14, 15, 24]);
-  assert.ok([...res.blocking, ...res.warnings].every((f) => f.sourceRule === "prose-writing.md"));
-  assert.ok(res.blocking.every((f) => f.ruleId === "no-ai-slop-prose" && f.severity === "block"));
-  assert.ok(res.warnings.every((f) => f.ruleId === "prose-ai-tell" && f.severity === "warn"));
+  assert.deepEqual(res.warnings, []);
+  const byRule = (id) => res.blocking.filter((f) => f.ruleId === id).map((f) => f.line);
+  assert.deepEqual(byRule("no-ai-slop-prose"), [3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(byRule("prose-ai-tell"), [11, 12, 13, 14, 15, 24]);
+  assert.ok(res.blocking.every((f) => f.sourceRule === "prose-writing.md" && f.severity === "block"));
   assert.match(res.blocking[0].message, /"delve" is a stock LLM verb/);
-  assert.equal(res.warnings[3].message, "The line chains three or more em-dashes.");
+  assert.equal(res.blocking.find((f) => f.line === 14).message, "The line chains three or more em-dashes.");
   assert.equal(evaluatePostEdit("docs/page.mdx", "I hope this helps.").blocking.length, 1);
-
-  // Replies get Tier 1 only
-  assert.ok(findProseIssues(md, { includeWarnings: false }).every((f) => f.severity === "block"));
+  assert.ok(findProseIssues(md).every((f) => f.severity === "block"));
 
   // Opt-out
   const previous = process.env.GUARDRAIL_SKIP_PROSE;
@@ -5583,7 +5584,7 @@ test("prose checks block stock LLM phrases, warn on context-dependent words, and
   }
 });
 
-test("pre-tool-guard blocks AI-slop commit and PR text and warns on context-dependent words", (t) => {
+test("pre-tool-guard blocks AI-slop phrases and overused words in commit and PR text", (t) => {
   const bash = (command, options = {}) => evaluatePreTool({ tool_name: "Bash", tool_input: { command } }, options);
   const heredoc = (body) => `git commit -q -F - <<'EOF'\n${body}\nEOF`;
   const catHeredoc = (body) => `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
@@ -5624,17 +5625,15 @@ test("pre-tool-guard blocks AI-slop commit and PR text and warns on context-depe
     'git log --grep "delve" && echo "In conclusion"',
     "cat > notes.md <<'EOF'\nIn conclusion\nEOF\ngit commit -m \"docs: add notes\"",
     'git commit -m "docs: ban the phrase \\"I hope this helps\\" in replies"',
+    'git commit -m "wip: parser is not finished, but the tests run"',
   ]) {
-    const res = bash(command);
-    assert.equal(res.blocked, false, command);
-    assert.deepEqual(res.warnings, [], command);
+    assert.equal(bash(command).blocked, false, command);
   }
 
-  // Context-dependent words warn without blocking
-  const warnOnly = bash('git commit -m "fix: the token check is crucial for login"');
-  assert.equal(warnOnly.blocked, false);
-  assert.equal(warnOnly.warnings.length, 1);
-  assert.match(warnOnly.warnings[0], /\[WARN\]\[prose-ai-tell \| prose-writing\.md\] commit message line 1: "crucial"/);
+  // Overused words block too
+  const word = bash('git commit -m "fix: the token check is crucial for login"');
+  assert.equal(word.blocked, true);
+  assert.match(word.reasons[0], /\[BLOCK\]\[prose-ai-tell \| prose-writing\.md\] commit message line 1: "crucial"/);
 
   // Opt-out
   assert.equal(bash(blocked[0], { env: { GUARDRAIL_SKIP_PROSE: "1" } }).blocked, false);
@@ -5645,19 +5644,22 @@ test("pre-tool-guard blocks AI-slop commit and PR text and warns on context-depe
     ["PR title", "PR body"],
   );
 
-  // CLI: warnings arrive as additionalContext and never carry a permission decision
-  const run = runHookCli(PRE_HOOK_PATH, {
-    tool_name: "Bash",
-    tool_input: { command: 'git commit -m "fix: the token check is crucial"' },
-  });
-  assert.equal(run.status, 0);
-  const output = JSON.parse(run.stdout).hookSpecificOutput;
-  assert.equal(output.hookEventName, "PreToolUse");
-  assert.match(output.additionalContext, /prose-ai-tell/);
-  assert.equal(output.permissionDecision, undefined);
+  // CLI: both rules exit 2 with the finding on stderr; a clean message exits 0 silently
   const blockedRun = runHookCli(PRE_HOOK_PATH, { tool_name: "Bash", tool_input: { command: blocked[0] } });
   assert.equal(blockedRun.status, 2);
   assert.match(blockedRun.stderr, /no-ai-slop-prose/);
+  const wordRun = runHookCli(PRE_HOOK_PATH, {
+    tool_name: "Bash",
+    tool_input: { command: 'git commit -m "fix: the token check is crucial"' },
+  });
+  assert.equal(wordRun.status, 2);
+  assert.match(wordRun.stderr, /prose-ai-tell/);
+  const cleanRun = runHookCli(PRE_HOOK_PATH, {
+    tool_name: "Bash",
+    tool_input: { command: 'git commit -m "fix(cache): drop stale entries on logout"' },
+  });
+  assert.equal(cleanRun.status, 0);
+  assert.equal(cleanRun.stdout, "");
 });
 
 test("stop-verify blocks once on AI-slop in Claude's last reply", (t) => {
@@ -5694,11 +5696,10 @@ test("stop-verify blocks once on AI-slop in Claude's last reply", (t) => {
   assert.deepEqual(evaluateReplyProse(payload, { GUARDRAIL_SKIP_PROSE: "1" }), []);
   assert.deepEqual(evaluateReplyProse(payload, { GUARDRAIL_SKIP_STOP: "1" }), []);
 
-  // Quoted phrases and Tier 2 words do not block a reply
-  assert.deepEqual(
-    evaluateReplyProse({ last_assistant_message: 'The rule bans "I hope this helps". Moreover, it is crucial.' }, {}),
-    [],
-  );
+  // Overused words block a reply too; quoted phrases do not
+  const wordIssues = evaluateReplyProse({ last_assistant_message: "Fixed it. Moreover, the cache is warm." }, {});
+  assert.match(wordIssues[0], /\[BLOCK\]\[prose-ai-tell \| prose-writing\.md\] your last reply line 1: "Moreover"/);
+  assert.deepEqual(evaluateReplyProse({ last_assistant_message: 'The rule bans "I hope this helps" and "crucial".' }, {}), []);
 
   // CLI: blocks once, then the loop guard lets the corrected reply through
   const run = runHookCli(STOP_HOOK_PATH, { ...payload, cwd: dir }, { CLAUDE_PROJECT_DIR: dir });

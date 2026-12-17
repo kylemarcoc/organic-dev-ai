@@ -33,7 +33,7 @@ In feature-first repos, generate the slice files with the bundled script instead
 node .claude/skills/add-feature/scripts/create-slice.mjs <feature-name> [--with-hooks] [--with-lib]
 ```
 
-Pass `--with-hooks` or `--with-lib` only when the feature genuinely needs non-trivial reusable hooks or pure domain helpers. Do not create wildcard `index.ts` barrels.
+Pass `--with-hooks` or `--with-lib` only when the feature needs non-trivial reusable hooks or pure domain helpers. Do not create wildcard `index.ts` barrels.
 
 ## 4. Implement, Wire & Test
 

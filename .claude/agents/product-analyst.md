@@ -22,7 +22,7 @@ You decide *what* must be true for users. Module boundaries and state ownership 
 ## Output Format
 Report exactly these sections, in this order; write `None` under an empty section:
 - **Readiness**: `Ready for planning`, `Needs clarification`, or `Scope conflict`, with one sentence of reasoning.
-- **Blocking**: gaps that would cause the wrong thing to be built, one bullet each: `[topic]` — gap — user or business impact — proposed resolution (cite `path:line` where relevant).
+- **Blocking**: gaps that would cause the wrong thing to be built, one bullet each: `[topic] — gap — user or business impact — proposed resolution` (cite `path:line` where relevant).
 - **Warning**: gaps that would cause rework or missed edge states, same shape.
 - **Acceptance Criteria**: numbered, observable outcomes.
 - **Non-Goals**: what this work explicitly does not include.

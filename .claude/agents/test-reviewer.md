@@ -22,6 +22,6 @@ Single-file pattern checks (focused tests like `.only`, sleeps and `waitForTimeo
 
 ## Output Format
 Report exactly these three sections, in this order; write `None` under an empty section:
-- **Blocking**: one bullet per finding: `path:line` — rule file — problem — minimal fix.
+- **Blocking**: one bullet per finding: `path:line — rule file — problem — minimal fix`.
 - **Warning**: same shape as Blocking.
 - **Verified Clean**: the files and invariants you checked that had no findings.

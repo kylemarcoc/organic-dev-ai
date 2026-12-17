@@ -38,7 +38,7 @@ Run the available `package.json` verification scripts without modifying files:
 - Report exact commands and pass/fail status; note any check that was unavailable or skipped.
 
 ### 5. Synthesize One Release Checklist
-Subagents report **Blocking**, **Warning**, and **Verified Clean** sections with `path:line` — rule file — problem — fix bullets. Merge those, the scans, and the command outputs into one report, deduplicating findings that share a `path:line` (or route and width) and rule; scan `[BLOCK]` lines count as Blocking and `[WARN]` lines as Warnings:
+Subagents report **Blocking**, **Warning**, and **Verified Clean** sections with `path:line — rule file — problem — fix` bullets. Merge those, the scans, and the command outputs into one report, deduplicating findings that share a `path:line` (or route and width) and rule; scan `[BLOCK]` lines count as Blocking and `[WARN]` lines as Warnings:
 - **Blocking (Must Fix Before Merge)**: Tier-1 security/XSS/auth issues, React purity/runtime bugs, failing typecheck/lint/tests, or broken test determinism.
 - **Warnings & Missing Coverage (Should Address)**: accessibility gaps, UI/UX consistency/state/copy issues, performance/layout warnings, missing 4-state, regression, or QA-scenario tests.
 - **Verified Clean**: areas and commands confirmed passing.

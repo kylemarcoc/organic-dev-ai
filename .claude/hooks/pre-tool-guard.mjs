@@ -22,8 +22,8 @@
  * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`), including shell
  *   writes (`>`, `tee`, `sed -i`, `Set-Content`, copy/move onto them); shell writes to real `.env` files
  * - Unapproved package publishing (`npm`/`pnpm`/`yarn`/`bun publish` without `--dry-run`) and catastrophic recursive deletes
- * - AI-slop prose (`prose-writing.md`) in `git commit` messages and `gh pr create`/`edit` titles and bodies: Tier 1
- *   phrases block; Tier 2 words are returned as `additionalContext` warnings (`GUARDRAIL_SKIP_PROSE=1` opts out)
+ * - AI-slop prose (`prose-writing.md`) in `git commit` messages and `gh pr create`/`edit` titles and bodies
+ *   (`GUARDRAIL_SKIP_PROSE=1` opts out)
  *
  * Exit codes:
  * - 0: Allowed (or non-applicable tool)
@@ -2267,14 +2267,13 @@ export function extractMessageTexts(command, cwd) {
 
 export function evaluatePreTool(payload, options = {}) {
   if (!payload || typeof payload !== "object") {
-    return { blocked: false, reasons: [], warnings: [] };
+    return { blocked: false, reasons: [] };
   }
 
   const env = options.env ?? process.env;
   const toolName = payload.tool_name ?? payload.toolName ?? "";
   const toolInput = payload.tool_input ?? payload.toolInput ?? {};
   const reasons = [];
-  const warnings = [];
 
   if (FILE_TOOLS.has(toolName)) {
     const filePath = toolInput.file_path ?? toolInput.path ?? "";
@@ -2330,12 +2329,10 @@ export function evaluatePreTool(payload, options = {}) {
       reasons.push(...checkDangerousShellSegment(segment));
     }
 
-    // Commit and PR text (prose-writing.md): Tier 1 phrases block the command, Tier 2 words warn.
+    // Commit and PR text (prose-writing.md): any AI-slop phrase or word blocks the command.
     if (env.GUARDRAIL_SKIP_PROSE !== "1") {
       for (const { label, text } of extractMessageTexts(command, cwd)) {
-        const findings = findProseIssues(text);
-        reasons.push(...describeProseIssues(label, findings.filter((f) => f.severity === "block")));
-        warnings.push(...describeProseIssues(label, findings.filter((f) => f.severity === "warn")));
+        reasons.push(...describeProseIssues(label, findProseIssues(text)));
       }
     }
   }
@@ -2344,7 +2341,6 @@ export function evaluatePreTool(payload, options = {}) {
   return {
     blocked: unique.length > 0,
     reasons: unique,
-    warnings: [...new Set(warnings)],
   };
 }
 
@@ -2388,17 +2384,6 @@ async function main() {
     ].join("\n");
     process.stderr.write(`${output}\n`);
     process.exit(2);
-  }
-
-  if (result.warnings.length > 0) {
-    // No permissionDecision: warnings must never auto-approve a command the user would be asked about.
-    const response = {
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        additionalContext: ["Guardrail warnings (review):", ...result.warnings.map((w) => `- ${w}`)].join("\n"),
-      },
-    };
-    process.stdout.write(`${JSON.stringify(response)}\n`);
   }
 
   process.exit(0);

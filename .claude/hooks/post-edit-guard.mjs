@@ -2720,18 +2720,13 @@ export function evaluatePostEdit(filePath, content) {
   const usesZod = isJsTs && /["']zod(?:\/[^"']*)?["']/.test(content);
   const featureLayer = isJsTs && !isTestFile ? detectFeatureLayer(normalized) : null;
 
-  // Markdown gets only the prose AI-slop checks (prose-writing.md).
+  // Markdown gets only the prose AI-slop checks (prose-writing.md), all Tier 1.
   if (MARKDOWN_RE.test(normalized)) {
     if (process.env.GUARDRAIL_SKIP_PROSE === "1") {
       return { skipped: true, skipReason: "prose-opt-out", blocking: [], warnings: [] };
     }
-    const proseBlocking = [];
-    const proseWarnings = [];
-    for (const f of findProseIssues(content)) {
-      const { lineIndex, ...rest } = f;
-      (f.severity === "block" ? proseBlocking : proseWarnings).push({ ...rest, line: lineIndex + 1 });
-    }
-    return { skipped: false, blocking: proseBlocking, warnings: proseWarnings };
+    const proseBlocking = findProseIssues(content).map(({ lineIndex, ...rest }) => ({ ...rest, line: lineIndex + 1 }));
+    return { skipped: false, blocking: proseBlocking, warnings: [] };
   }
 
   if (!isJsTs && !isHtml && !isCss && !isEnvTemplate && !isPackageJson) {

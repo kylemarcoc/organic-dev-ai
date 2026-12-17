@@ -1,9 +1,10 @@
 /**
- * Prose AI-slop checks (`prose-writing.md`) for Markdown, commit and PR messages, and Claude's replies:
- * - `no-ai-slop-prose` (Tier 1, block): phrases that are almost never anything but generated filler
+ * Prose AI-slop checks (`prose-writing.md`) for Markdown, commit and PR messages, and Claude's replies.
+ * Both rules are Tier 1 blocks:
+ * - `no-ai-slop-prose`: phrases that are almost never anything but generated filler
  *   ("delve", "It's important to note", "Great question!", "I hope this helps", "As an AI language model").
- * - `prose-ai-tell` (Tier 2, warn): words and shapes that are normal English in some sentences
- *   ("crucial", "moreover", "genuinely", "studies show", "not X, but Y", em-dash chains).
+ * - `prose-ai-tell`: overused words and shapes ("crucial", "moreover", "genuinely", "studies show",
+ *   "not a X, but a Y", em-dash chains). Where one is the exact word, `guardrail-ignore prose-ai-tell` keeps it.
  *
  * Code fences, inline code, HTML comments, and double-quoted spans are masked first, so docs and
  * replies can quote a phrase as an example. Rule-of-three lists are left to review: a pattern cannot
@@ -70,7 +71,7 @@ const BLOCK_PATTERNS = [
   ],
 ];
 
-const WARN_PATTERNS = [
+const TELL_PATTERNS = [
   [
     /\b(?:underscor(?:e|es|ed|ing)|pivotal|crucial(?:ly)?|moreover|furthermore|genuinely|honestly|roughly|foster(?:s|ed|ing)?|multifaceted|universally|leverag(?:e|es|ed|ing))\b/i,
     "is an overused LLM word here unless it is the precise one",
@@ -81,8 +82,10 @@ const WARN_PATTERNS = [
     "is a vague attribution",
     "Cite the source, or drop the claim.",
   ],
+  // The correction template, an article on both sides ("not a tool, but a partner");
+  // "not ready, but it compiles" and "not finished, but the tests run" are ordinary English.
   [
-    /\bnot (?:just |only |merely )?(?:an? |the )?\w+(?: \w+)?, but\b/i,
+    /\bnot (?:just |only |merely )?(?:an? |the )\w+(?: \w+)?, but (?:an? |the )/i,
     'is the "not X, but Y" correction template',
     "State what it is directly.",
   ],
@@ -135,28 +138,29 @@ export function maskProseLines(lines) {
 }
 
 /**
- * Finds prose AI-slop in Markdown or plain message text.
+ * Finds prose AI-slop in Markdown or plain message text; every finding blocks.
  * @param {string} text
- * @param {{ includeWarnings?: boolean }} [options] `includeWarnings: false` reports Tier 1 only (Claude's replies).
- * @returns {Array<{ severity: "block" | "warn", ruleId: string, sourceRule: string, lineIndex: number, message: string, remediation: string }>}
+ * @returns {Array<{ severity: "block", ruleId: string, sourceRule: string, lineIndex: number, message: string, remediation: string }>}
  */
-export function findProseIssues(text, { includeWarnings = true } = {}) {
+export function findProseIssues(text) {
   const lines = text.split(/\r?\n/);
   const masked = maskProseLines(lines);
   const findings = [];
-  const tiers = [["block", "no-ai-slop-prose", BLOCK_PATTERNS]];
-  if (includeWarnings) tiers.push(["warn", "prose-ai-tell", WARN_PATTERNS]);
+  const rules = [
+    ["no-ai-slop-prose", BLOCK_PATTERNS],
+    ["prose-ai-tell", TELL_PATTERNS],
+  ];
 
   for (let i = 0; i < masked.length; i += 1) {
     if (!masked[i].trim()) continue;
-    for (const [severity, ruleId, patterns] of tiers) {
+    for (const [ruleId, patterns] of rules) {
       for (const [re, problem, fix] of patterns) {
         const m = re.exec(masked[i]);
         if (!m) continue;
         if (hasValidIgnore(lines, i, ruleId)) break;
         const phrase = m[0].replace(/^[\s.!?>*-]+/, "").trim();
         findings.push({
-          severity,
+          severity: "block",
           ruleId,
           sourceRule: SOURCE_RULE,
           lineIndex: i,
@@ -179,7 +183,6 @@ export function findProseIssues(text, { includeWarnings = true } = {}) {
  */
 export function describeProseIssues(label, findings) {
   return findings.map(
-    (f) =>
-      `[${f.severity === "block" ? "BLOCK" : "WARN"}][${f.ruleId} | ${f.sourceRule}] ${label} line ${f.lineIndex + 1}: ${f.message} Fix: ${f.remediation}`,
+    (f) => `[BLOCK][${f.ruleId} | ${f.sourceRule}] ${label} line ${f.lineIndex + 1}: ${f.message} Fix: ${f.remediation}`,
   );
 }

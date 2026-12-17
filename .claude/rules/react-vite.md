@@ -34,4 +34,4 @@ paths:
 
 ## Vite Hygiene
 - Read client config only via `import.meta.env.VITE_*` (never `process.env.*` in browser `src/`), type keys in `src/vite-env.d.ts`, and validate required values at startup.
-- Handle `vite:preloadError` in the entry module so stale tabs recover from redeployed lazy chunks: reload once, with a time-stamped guard in `sessionStorage` so a genuinely missing chunk reaches the Error Boundary instead of looping.
+- Handle `vite:preloadError` in the entry module so stale tabs recover from redeployed lazy chunks: reload once, with a time-stamped guard in `sessionStorage` so a chunk still missing after the reload reaches the Error Boundary instead of looping.

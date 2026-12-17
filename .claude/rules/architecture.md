@@ -18,7 +18,7 @@ paths:
 
 ## Feature Isolation
 - Never import across sibling features (`src/features/<A>/` -> `src/features/<B>/`); compose cooperating features in `src/app/` via props, callbacks, or route state.
-- Promote a component, hook, schema, or helper to `src/shared/` only when 2+ features genuinely use it (no speculative sharing).
+- Promote a component, hook, schema, or helper to `src/shared/` only when 2+ features use it (no speculative sharing).
 
 ## Intra-Slice Roles
 - Inside `src/features/<name>/`, dependencies flow `components/` -> `hooks/` -> `store/` -> `api/` -> `lib/` & `*.schemas.ts`.

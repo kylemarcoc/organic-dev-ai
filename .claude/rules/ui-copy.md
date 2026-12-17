@@ -17,7 +17,7 @@ paths:
 ## Be Specific
 - Name the real object, outcome, or number ("Sync 3 calendars in one view"), not filler adjectives ("A seamless, powerful experience").
 - Avoid stock marketing phrasing: "unlock the power of", "harness the power of", "unlock your potential", "elevate your workflow", "take X to the next level", "look no further", "in today's fast-paced world", "don't take our word for it", "it's not just X — it's Y", "whether you're X or Y", and "Welcome to <ProductName>" heroes that restate the logo.
-- Don't use buzzwords (seamless, effortless, cutting-edge, next-level, world-class, all-in-one, revolutionary, revolutionize, supercharge, empower, leverage); state the checkable fact they stand in for. When the word is itself the fact (financial leverage), mark it with `guardrail-ignore no-ai-slop-copy: <reason>`.
+- Don't use buzzwords ("seamless", "effortless", "cutting-edge", "next-level", "world-class", "all-in-one", "revolutionary", "revolutionize", "supercharge", "empower", "leverage"); state the checkable fact they stand in for. When the word is itself the fact ("financial leverage"), mark it with `guardrail-ignore no-ai-slop-copy: <reason>`.
 - Rewrite any headline that would read the same on another product's page.
 
 ## Labels & Links

@@ -24,7 +24,7 @@ Fix the root cause of `$ARGUMENTS`, prove it with a test that fails before the f
    - Build, type, or lint failures: the failing `package.json` script is the reproduction.
 2. Run it and confirm it fails with the reported symptom, not an unrelated setup error. Record the command and failing output as `REPRODUCED`.
 3. For flaky tests, run the test repeatedly (Vitest's per-test `{ repeats: <n> }`, a shell loop over `npx vitest run <file>`, or Playwright `--repeat-each=<n>`) and isolate the cause: shared state between tests, real timers, unawaited promises, unmocked network, or order dependence.
-4. If local reproduction is genuinely impossible (production-only data, external outage, missing telemetry), stop and report `BLOCKED`: explain why and propose the narrowest instrumentation or evidence that would allow reproduction. Continue only if the user explicitly approves fixing without a reproduction.
+4. If local reproduction is impossible (production-only data, external outage, missing telemetry), stop and report `BLOCKED`: explain why and propose the narrowest instrumentation or evidence that would allow reproduction. Continue only if the user explicitly approves fixing without a reproduction.
 
 ## 3. Isolate the Root Cause
 
