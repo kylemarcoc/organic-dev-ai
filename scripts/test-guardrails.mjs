@@ -4783,6 +4783,52 @@ test("pre-tool-guard follows variables, Start-Process, find, inline interpreter 
   }
 });
 
+test("pre-tool-guard resolves a reused variable name from its nearest definition and ignores join/split separators", (t) => {
+  const dir = makeTempDir(t, "organic-pre-scope-");
+  const write = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content, "utf8");
+  };
+  const header = 'import fs from "node:fs";\nimport path from "node:path";\n';
+  // A later function reusing the name must not hide the dangerous value (previously the last definition won).
+  write("scripts/shadowed-git.mjs", `${header}function wipe() {\n  const target = ".git";\n  fs.rmSync(target, { recursive: true });\n}\nfunction other() {\n  const target = "dist";\n  return target;\n}\n`);
+  // A constant declared below the function that deletes it still counts.
+  write("scripts/hoisted.mjs", `${header}function wipe() {\n  fs.rmSync(TARGET, { recursive: true });\n}\nconst TARGET = "src";\nwipe();\n`);
+  write("scripts/hoisted.py", 'import shutil\n\ndef wipe():\n    shutil.rmtree(TARGET)\n\nTARGET = "src"\nwipe()\n');
+  // ... while an unrelated later definition does not leak into a safe delete.
+  write("scripts/shadowed-safe.mjs", `${header}function clean(dir) {\n  const target = path.join(dir, "cache");\n  fs.rmSync(target, { recursive: true });\n}\nfunction label() {\n  const target = "src";\n  return target;\n}\n`);
+  // Separators are not path values: "/" in .join("/"), .split("/"), or Python "/".join(...) is not a delete of "/".
+  write("scripts/join-sep.mjs", `${header}function clean(root, parts) {\n  const rel = parts.join("/");\n  const abs = path.join(root, ...rel.split("/"));\n  fs.rmSync(abs, { recursive: true });\n}\n`);
+  write("scripts/join-sep.py", 'import shutil\n\ndef clean(parts):\n    target = "/".join(parts)\n    shutil.rmtree(target)\n');
+  // The adopt-kit shape that was blocked: a loop variable named like an unrelated `const rel = ....join("/")`.
+  write("scripts/loop-var.mjs", `${header}function label(a, b) {\n  const rel = path.relative(a, b).split(path.sep).join("/");\n  return rel;\n}\nfunction clean(root) {\n  for (const rel of [".cursor", ".github"]) {\n    const abs = path.join(root, rel);\n    fs.rmdirSync(abs);\n  }\n}\n`);
+
+  const evaluateCommand = (command) => evaluatePreTool({ tool_name: "Bash", tool_input: { command }, cwd: dir });
+  for (const [command, target] of [
+    ["node scripts/shadowed-git.mjs", ".git"],
+    ["node scripts/hoisted.mjs", "src"],
+    ["python scripts/hoisted.py", "src"],
+  ]) {
+    const result = evaluateCommand(command);
+    assert.equal(result.blocked, true, `Expected ${command} to be blocked`);
+    assert.match(result.reasons.join(" "), new RegExp(`deletes \`${target.replace(".", "\\.")}\``));
+  }
+  for (const command of [
+    "node scripts/shadowed-safe.mjs",
+    "node scripts/join-sep.mjs",
+    "python scripts/join-sep.py",
+    "node scripts/loop-var.mjs",
+  ]) {
+    const result = evaluateCommand(command);
+    assert.equal(result.blocked, false, `Expected ${command} to be allowed (${result.reasons.join(" ")})`);
+  }
+  // Separator skipping never hides a value: a literal joined *into* the path is still a delete target.
+  assert.equal(evaluateCommand(`node -e "require('fs').rmSync(['src'].join('/'), { recursive: true })"`).blocked, true);
+  // Spawned commands built with join keep their words.
+  write("scripts/join-cmd.mjs", 'import { execSync } from "node:child_process";\nconst cmd = ["git", "reset", "--hard"].join(" ");\nexecSync(cmd);\n');
+  assert.equal(evaluateCommand("node scripts/join-cmd.mjs").blocked, true);
+});
+
 test("pre-tool-guard follows loops, arrays, functions, aliases, runtime-only flags, built commands, imports, script writes, workspaces, and lifecycle scripts", (t) => {
   const dir = makeTempDir(t, "organic-pre-indirect2-");
   const write = (rel, content) => {

@@ -871,16 +871,17 @@ function literalSpans(code) {
  * @param {string} names Regex alternation of call names
  * @param {boolean} nestedCalls
  * @param {[number, number][]} [spans] Literal ranges from `literalSpans(code)`
- * @param {((name: string) => string[] | null) | null} [resolve] Resolves identifiers and `${name}` / f-string
- *   `{name}` placeholders to the string constants they hold, so `execSync(cmd)` with `const cmd = "..."` is seen
+ * @param {((name: string, at?: number) => string[] | null) | null} [resolve] Resolves identifiers and `${name}` /
+ *   f-string `{name}` placeholders, as seen from the call site, to the string constants they hold, so
+ *   `execSync(cmd)` with `const cmd = "..."` is seen
  * @returns {string[][]}
  */
 function callArgumentLiterals(code, names, nestedCalls, spans = [], resolve = null) {
   const calls = [];
-  const fill = (value, pattern) =>
-    resolve ? value.replace(pattern, (whole, name) => resolve(name)?.join(" ") ?? whole) : value;
   for (const m of code.matchAll(new RegExp(String.raw`\b(?:${names})\s*\(`, "g"))) {
     if (spans.some(([start, end]) => m.index >= start && m.index < end)) continue;
+    const fill = (value, pattern) =>
+      resolve ? value.replace(pattern, (whole, name) => resolve(name, m.index)?.join(" ") ?? whole) : value;
     const literals = [];
     const stack = [];
     for (let i = m.index + m[0].length; i < code.length; i += 1) {
@@ -898,7 +899,7 @@ function callArgumentLiterals(code, names, nestedCalls, spans = [], resolve = nu
             j += 1;
           }
         }
-        if (atArgument) {
+        if (atArgument && !isSeparatorLiteral(code, i, j + 1)) {
           if (ch === "`") value = fill(value, /\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g);
           else if (/[fF]/.test(code[i - 1] ?? "")) value = fill(value, /\{([A-Za-z_]\w*)\}/g);
           literals.push(value);
@@ -911,7 +912,7 @@ function callArgumentLiterals(code, names, nestedCalls, spans = [], resolve = nu
         const after = code.slice(i + name.length).match(/^\s*(\S)/)?.[1];
         // Skip member access, calls, object keys, and keyword arguments (`cwd=...`); string prefixes (`f"..."`) too.
         if (!["(", ".", ":", "="].includes(after) && !/^[fFrRbBuU]{1,2}$/.test(name)) {
-          literals.push(...(resolve(name) ?? []));
+          literals.push(...(resolve(name, m.index) ?? []));
         }
         if (!/^[fFrRbBuU]{1,2}$/.test(name) || !/["']/.test(after ?? "")) i += name.length - 1;
         continue;
@@ -930,41 +931,73 @@ function callArgumentLiterals(code, names, nestedCalls, spans = [], resolve = nu
 const JS_KEYWORDS = new Set(["true", "false", "null", "undefined", "new", "await", "typeof", "void", "this", "None", "True", "False"]);
 
 /**
+ * `true` when the string literal spanning `[start, end)` of `text` is only a separator, not part of a value:
+ * the sole argument of `.join(...)` / `.split(...)` (`parts.join("/")`), or Python's `"/".join(...)`.
+ * @param {string} text
+ * @param {number} start Index of the opening quote (or of an `f`/`r` prefix)
+ * @param {number} end Index just past the closing quote
+ * @returns {boolean}
+ */
+function isSeparatorLiteral(text, start, end) {
+  const before = text.slice(Math.max(0, start - 24), start);
+  const after = text.slice(end, end + 24);
+  return (/\.(?:join|split)\s*\(\s*$/.test(before) && /^\s*\)/.test(after)) || /^\s*\.join\s*\(/.test(after);
+}
+
+/**
  * Builds a resolver for simple string constants (`const cmd = "git " + mode`, `args = ["reset", "--hard"]`,
  * Python `CMD = f"git {mode}"`), so spawn calls that pass variables can still be checked.
+ *
+ * A name defined more than once (`const target` in two functions) resolves to its nearest definition before
+ * the use site, approximating lexical scope; with no earlier definition (a constant declared below the
+ * function that uses it) every definition counts, so a reused name can never hide a dangerous value.
  * @param {string} code
  * @param {string} lang
- * @returns {(name: string) => string[] | null}
+ * @returns {(name: string, at?: number) => string[] | null} `at` is the use site's index in `code`
  */
 function constantResolver(code, lang) {
+  /** @type {Map<string, { index: number, expr: string }[]>} */
   const definitions = new Map();
   const re =
     lang === "python"
       ? /^[ \t]*([A-Za-z_]\w*)[ \t]*=(?!=)[ \t]*([^\n]+)/gm
       : /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*([^;\n]+)/g;
-  for (const m of code.matchAll(re)) definitions.set(m[1], m[2]);
+  for (const m of code.matchAll(re)) {
+    const list = definitions.get(m[1]) ?? [];
+    list.push({ index: m.index, expr: m[2] });
+    definitions.set(m[1], list);
+  }
 
-  const resolve = (name, seen = new Set()) => {
-    if (!definitions.has(name) || seen.has(name) || seen.size > 16 || JS_KEYWORDS.has(name)) return null;
-    seen.add(name);
-    const expr = definitions.get(name);
+  const resolveExpr = (expr, at, seen) => {
     const items = [];
     const parts = /([fF]?)"((?:\\.|[^"\\])*)"|([fF]?)'((?:\\.|[^'\\])*)'|`((?:\\.|[^`\\])*)`|([A-Za-z_$][\w$]*)/g;
     for (const p of expr.matchAll(parts)) {
       const sub = (value, pattern) =>
-        value.replace(pattern, (whole, inner) => resolve(inner, new Set(seen))?.join(" ") ?? whole);
+        value.replace(pattern, (whole, inner) => resolve(inner, at, new Set(seen))?.join(" ") ?? whole);
+      if (p[6] === undefined && isSeparatorLiteral(expr, p.index, p.index + p[0].length)) continue;
       if (p[2] !== undefined) items.push(p[1] ? sub(p[2], /\{([A-Za-z_]\w*)\}/g) : p[2].replace(/\\(.)/g, "$1"));
       else if (p[4] !== undefined) items.push(p[3] ? sub(p[4], /\{([A-Za-z_]\w*)\}/g) : p[4].replace(/\\(.)/g, "$1"));
       else if (p[5] !== undefined) items.push(sub(p[5], /\$\{\s*([A-Za-z_$][\w$]*)\s*\}/g));
       else {
         const before = expr[p.index - 1] ?? "";
         const after = expr.slice(p.index + p[6].length).match(/^\s*(\S)/)?.[1];
-        if (before !== "." && after !== "(" && after !== ".") items.push(...(resolve(p[6], new Set(seen)) ?? []));
+        if (before !== "." && after !== "(" && after !== ".") items.push(...(resolve(p[6], at, new Set(seen)) ?? []));
       }
     }
+    return items;
+  };
+
+  const resolve = (name, at, seen = new Set()) => {
+    const list = definitions.get(name);
+    if (!list || seen.has(name) || seen.size > 16 || JS_KEYWORDS.has(name)) return null;
+    seen.add(name);
+    const earlier = list.filter((d) => d.index < at);
+    const chosen = earlier.length > 0 ? [earlier[earlier.length - 1]] : list;
+    // Names inside a definition resolve as seen from that definition.
+    const items = chosen.flatMap((d) => resolveExpr(d.expr, d.index, seen));
     return items.length ? items : null;
   };
-  return (name) => resolve(name);
+  return (name, at = Number.POSITIVE_INFINITY) => resolve(name, at);
 }
 
 const JS_MODULE_EXTENSIONS = [".js", ".mjs", ".cjs", ".ts", ".mts", ".cts", ".tsx", ".jsx"];
