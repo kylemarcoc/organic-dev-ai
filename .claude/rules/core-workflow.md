@@ -23,3 +23,4 @@
 - Never commit secrets, `.env` files, build artifacts, or unrelated working-tree changes.
 - Avoid destructive git commands (`reset --hard`, `checkout --`, `push --force`, branch deletion) unless explicitly requested.
 - Write concise commit messages explaining *why* the change was made.
+- Write commit messages, PR text, and replies in plain prose (`prose-writing.md`); hooks block its stock LLM phrases.

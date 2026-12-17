@@ -31,6 +31,7 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 | `.claude/rules/base-ui.md` | `shared/ui`, `components/ui` | Base UI default, subpath imports, anatomy, `render`, `data-*` styling, `AlertDialog`, `CSPProvider` |
 | `.claude/rules/i18n.md` | JSX/TSX, catalogs, `index.html` | Catalog keys, ICU plurals, active-locale `Intl`, locale in query keys, `lang`/`dir`, lazy catalogs |
 | `.claude/rules/ui-copy.md` | JSX/TSX, HTML, i18n | No invented or placeholder copy, specific wording, verb + object labels, actionable status copy, no emoji |
+| `.claude/rules/prose-writing.md` | Markdown (hooks also: commits, PRs, replies) | Plain words, no stock LLM phrasing, chatbot openers/closers, template structures, em-dash chains |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Secrets & `VITE_*`, XSS sinks, URL validation, token storage, CSP/SRI, supply chain |
 | `.claude/rules/release-deployment.md` | `index.html`, Vite, hosting, SW, env config, CI | `Cache-Control`, SPA fallback & real 404s, runtime config, release ID, hidden source maps, SW updates, rollback |
 | `.claude/rules/seo.md` | `index.html`, `robots.txt`, routing, Vite | Indexability/`noindex`, static vs. runtime meta, one `<title>`, no hash routing, soft-404s, canonical, prerender |
@@ -70,10 +71,10 @@ All read-only. Post-implementation reviewers report **Blocking** / **Warning** /
 | Hook Script | Event | Enforces |
 | --- | --- | --- |
 | `.claude/hooks/session-context.mjs` | `SessionStart` | Workspace snapshot: package manager, scripts, stack versions, tsconfig, layout |
-| `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Blocks destructive git, real `.env` access, lockfile edits, unapproved publishes, catastrophic deletes in `Bash`/`PowerShell` (incl. wrapped and scripted commands) |
-| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered checks (`.claude/hooks/checks/`): blocks Tier 1, warns Tier 2; target-major checks skip hosts on older majors |
+| `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Blocks destructive git, real `.env` access, lockfile edits, unapproved publishes, catastrophic deletes in `Bash`/`PowerShell` (incl. wrapped and scripted commands), and AI-slop commit/PR text |
+| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered checks (`.claude/hooks/checks/`), incl. Markdown prose: blocks Tier 1, warns Tier 2; target-major checks skip hosts on older majors |
 | `.claude/hooks/post-edit-typecheck-lint.mjs` | `PostToolUse` | Blocks ESLint errors and edited-file `tsc` errors; cross-file TS errors warn |
-| `.claude/hooks/stop-verify.mjs` | `Stop` | Blocks on Tier 1, ESLint errors, or project `tsc` errors in changed files |
+| `.claude/hooks/stop-verify.mjs` | `Stop` | Blocks on Tier 1, ESLint errors, or project `tsc` errors in changed files, and once on AI-slop in Claude's last reply |
 
 Starter configs for target repos (ESLint, strict tsconfig, CI, Playwright, Prettier, lefthook, CSP headers) live in `templates/`; the kit stays zero-dependency.
 

@@ -22,6 +22,7 @@ import { hostDependencies, isBelowTargetMajor } from "./checks/host-versions.mjs
 import { findModernReactIssues } from "./checks/react-modern-checks.mjs";
 import { findStackHygieneIssues } from "./checks/stack-hygiene-checks.mjs";
 import { findUiCopyIssues } from "./checks/ui-copy-checks.mjs";
+import { findProseIssues } from "./checks/prose-checks.mjs";
 import {
   containsJsxTokens,
   findCallOpenParenAfterOptionalGenerics,
@@ -94,6 +95,7 @@ const TS_ONLY_RE = /\.(?:ts|tsx|mts|cts)$/i;
 const JSX_TSX_RE = /\.(?:tsx|jsx)$/i;
 const HTML_RE = /\.html$/i;
 const CSS_RE = /\.(?:css|scss|sass|less)$/i;
+const MARKDOWN_RE = /\.mdx?$/i;
 // Whole-attribute matches: `data-name="viewport"` and `name="viewport-x"` are not the viewport meta.
 const META_TAG_RE = /<meta\b[^>]*>/gi;
 const VIEWPORT_NAME_ATTR_RE = /(?<![\w-])name\s*=\s*(?:"viewport"|'viewport'|viewport(?=[\s/>]))/i;
@@ -2717,6 +2719,20 @@ export function evaluatePostEdit(filePath, content) {
   const usesRhfFieldArray = usesReactHookForm && /\buseFieldArray\b/.test(content);
   const usesZod = isJsTs && /["']zod(?:\/[^"']*)?["']/.test(content);
   const featureLayer = isJsTs && !isTestFile ? detectFeatureLayer(normalized) : null;
+
+  // Markdown gets only the prose AI-slop checks (prose-writing.md).
+  if (MARKDOWN_RE.test(normalized)) {
+    if (process.env.GUARDRAIL_SKIP_PROSE === "1") {
+      return { skipped: true, skipReason: "prose-opt-out", blocking: [], warnings: [] };
+    }
+    const proseBlocking = [];
+    const proseWarnings = [];
+    for (const f of findProseIssues(content)) {
+      const { lineIndex, ...rest } = f;
+      (f.severity === "block" ? proseBlocking : proseWarnings).push({ ...rest, line: lineIndex + 1 });
+    }
+    return { skipped: false, blocking: proseBlocking, warnings: proseWarnings };
+  }
 
   if (!isJsTs && !isHtml && !isCss && !isEnvTemplate && !isPackageJson) {
     return { skipped: true, skipReason: "unsupported-extension", blocking: [], warnings: [] };

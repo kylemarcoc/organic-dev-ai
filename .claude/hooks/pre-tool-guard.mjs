@@ -22,6 +22,8 @@
  * - Hand-editing package lockfiles (`package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock*`), including shell
  *   writes (`>`, `tee`, `sed -i`, `Set-Content`, copy/move onto them); shell writes to real `.env` files
  * - Unapproved package publishing (`npm`/`pnpm`/`yarn`/`bun publish` without `--dry-run`) and catastrophic recursive deletes
+ * - AI-slop prose (`prose-writing.md`) in `git commit` messages and `gh pr create`/`edit` titles and bodies: Tier 1
+ *   phrases block; Tier 2 words are returned as `additionalContext` warnings (`GUARDRAIL_SKIP_PROSE=1` opts out)
  *
  * Exit codes:
  * - 0: Allowed (or non-applicable tool)
@@ -31,6 +33,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { describeProseIssues, findProseIssues } from "./checks/prose-checks.mjs";
 
 const FILE_TOOLS = new Set(["Read", "Edit", "Write", "MultiEdit"]);
 const WRITE_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
@@ -2174,15 +2177,104 @@ function checkDangerousShellSegment(segment) {
  * @param {Record<string, any>} payload
  * @returns {{ blocked: boolean, reasons: string[] }}
  */
+const MAX_MESSAGE_FILE_BYTES = 256 * 1024;
+const POWERSHELL_HERE_STRING_RE = /@(['"])\r?\n([\s\S]*?)\r?\n\1@/g;
+
+/**
+ * Reads a message file named by `-F`/`--file`/`--body-file`; `-` (stdin) is covered by heredoc bodies.
+ * @param {string | undefined} target
+ * @param {string} cwd
+ * @returns {string | null}
+ */
+function readMessageFile(target, cwd) {
+  if (!target || target === "-") return null;
+  try {
+    const abs = path.resolve(cwd, unquoteScript(target));
+    const stat = fs.statSync(abs);
+    return stat.isFile() && stat.size <= MAX_MESSAGE_FILE_BYTES ? fs.readFileSync(abs, "utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Collects the prose of `git commit` messages and `gh pr create`/`gh pr edit` titles and bodies:
+ * `-m`/`--message` (including `-am`), `--title`/`--body`, message files (`-F msg.txt`, `--body-file x.md`),
+ * data heredocs (`-F - <<'EOF'`, `-m "$(cat <<'EOF' ...)"`), and PowerShell here-strings.
+ * Messages assembled from variables at runtime are not resolved.
+ * @param {string} command
+ * @param {string} cwd
+ * @returns {{ label: string, text: string }[]}
+ */
+export function extractMessageTexts(command, cwd) {
+  if (!/\bgit\b[\s\S]*\bcommit\b|\bgh\b[\s\S]*\bpr\s+(?:create|edit)\b/.test(command)) return [];
+  const isPr = /\bgh\b[\s\S]*\bpr\s+(?:create|edit)\b/.test(command);
+  const blockLabel = isPr ? "PR body" : "commit message";
+  const texts = [];
+
+  // Here-strings first, so their bodies are not tokenized a second time as an `-m` value.
+  const withoutHereStrings = command.replace(POWERSHELL_HERE_STRING_RE, (_m, _q, body) => {
+    texts.push({ label: blockLabel, text: body });
+    return "''";
+  });
+  const { text, bodies } = separateHeredocs(withoutHereStrings);
+  for (const b of bodies) {
+    // A body written to a file (`cat > notes.md <<EOF`) or fed to a shell is not the message.
+    if (!b.interpreter && !b.target) texts.push({ label: blockLabel, text: b.body });
+  }
+
+  for (const segment of splitShellSegments(text)) {
+    const tokens = tokenizeShell(segment);
+    const gitIdx = tokens.findIndex((t) => commandBasename(t).toLowerCase() === "git");
+    const ghIdx = tokens.findIndex((t) => commandBasename(t).toLowerCase() === "gh");
+    let start = -1;
+    let valueOptions;
+    if (gitIdx !== -1) {
+      let i = gitIdx + 1;
+      while (i < tokens.length && tokens[i].startsWith("-")) i += tokens[i] === "-C" || tokens[i] === "-c" ? 2 : 1;
+      if (tokens[i] === "commit") {
+        start = i + 1;
+        valueOptions = { message: ["-m", "--message"], file: ["-F", "--file"], prefix: "commit message" };
+      }
+    } else if (ghIdx !== -1 && tokens[ghIdx + 1] === "pr" && /^(?:create|edit)$/.test(tokens[ghIdx + 2] ?? "")) {
+      start = ghIdx + 3;
+      valueOptions = { message: ["-t", "--title", "-b", "--body"], file: ["-F", "--body-file"], prefix: "PR" };
+    }
+    if (start === -1) continue;
+
+    for (let i = start; i < tokens.length; i += 1) {
+      const tok = tokens[i];
+      const [flag, inline] = tok.startsWith("--") && tok.includes("=") ? [tok.slice(0, tok.indexOf("=")), tok.slice(tok.indexOf("=") + 1)] : [tok, undefined];
+      // `git commit -am "msg"`: combined short flags ending in `m` take the message next.
+      const isCombinedMessage = valueOptions.prefix === "commit message" && /^-[a-zA-Z]+m$/.test(flag);
+      const label = valueOptions.prefix === "PR" ? (/^(?:-t|--title)$/.test(flag) ? "PR title" : "PR body") : "commit message";
+      if (valueOptions.message.includes(flag) || isCombinedMessage) {
+        const value = inline ?? tokens[i + 1];
+        if (inline === undefined) i += 1;
+        if (value && !value.startsWith("$(") && !value.startsWith('"$(')) texts.push({ label, text: unquoteScript(value) });
+      } else if (valueOptions.file.includes(flag)) {
+        const value = inline ?? tokens[i + 1];
+        if (inline === undefined) i += 1;
+        const fileText = readMessageFile(value, cwd);
+        if (fileText !== null) texts.push({ label, text: fileText });
+      } else if (valueOptions.prefix === "commit message" && /^-m./.test(tok)) {
+        texts.push({ label, text: unquoteScript(tok.slice(2)) });
+      }
+    }
+  }
+  return texts.filter((t) => t.text.trim());
+}
+
 export function evaluatePreTool(payload, options = {}) {
   if (!payload || typeof payload !== "object") {
-    return { blocked: false, reasons: [] };
+    return { blocked: false, reasons: [], warnings: [] };
   }
 
   const env = options.env ?? process.env;
   const toolName = payload.tool_name ?? payload.toolName ?? "";
   const toolInput = payload.tool_input ?? payload.toolInput ?? {};
   const reasons = [];
+  const warnings = [];
 
   if (FILE_TOOLS.has(toolName)) {
     const filePath = toolInput.file_path ?? toolInput.path ?? "";
@@ -2237,12 +2329,22 @@ export function evaluatePreTool(payload, options = {}) {
       reasons.push(...checkShellWriteSegment(segment));
       reasons.push(...checkDangerousShellSegment(segment));
     }
+
+    // Commit and PR text (prose-writing.md): Tier 1 phrases block the command, Tier 2 words warn.
+    if (env.GUARDRAIL_SKIP_PROSE !== "1") {
+      for (const { label, text } of extractMessageTexts(command, cwd)) {
+        const findings = findProseIssues(text);
+        reasons.push(...describeProseIssues(label, findings.filter((f) => f.severity === "block")));
+        warnings.push(...describeProseIssues(label, findings.filter((f) => f.severity === "warn")));
+      }
+    }
   }
 
   const unique = [...new Set(reasons)];
   return {
     blocked: unique.length > 0,
     reasons: unique,
+    warnings: [...new Set(warnings)],
   };
 }
 
@@ -2286,6 +2388,17 @@ async function main() {
     ].join("\n");
     process.stderr.write(`${output}\n`);
     process.exit(2);
+  }
+
+  if (result.warnings.length > 0) {
+    // No permissionDecision: warnings must never auto-approve a command the user would be asked about.
+    const response = {
+      hookSpecificOutput: {
+        hookEventName: "PreToolUse",
+        additionalContext: ["Guardrail warnings (review):", ...result.warnings.map((w) => `- ${w}`)].join("\n"),
+      },
+    };
+    process.stdout.write(`${JSON.stringify(response)}\n`);
   }
 
   process.exit(0);

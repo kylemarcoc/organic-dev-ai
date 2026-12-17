@@ -18,11 +18,13 @@ import {
 import {
   evaluatePreTool,
   expandShellCommand,
+  extractMessageTexts,
   isBlockedEnvPath,
   isLockfilePath,
 } from "../.claude/hooks/pre-tool-guard.mjs";
+import { findProseIssues } from "../.claude/hooks/checks/prose-checks.mjs";
 import { buildSessionContext } from "../.claude/hooks/session-context.mjs";
-import { evaluateStopVerification } from "../.claude/hooks/stop-verify.mjs";
+import { evaluateReplyProse, evaluateStopVerification, readLastReply } from "../.claude/hooks/stop-verify.mjs";
 import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
 import {
   adoptKit,
@@ -5526,4 +5528,183 @@ test("prepare-release finds VITE_* keys missing from .env.example, and viewport-
     [["block", "axe-color-contrast"], ["warn", "axe-region"]],
   );
   assert.match(axeFindings[1].message, /2 element\(s\)/);
+});
+
+test("prose checks block stock LLM phrases, warn on context-dependent words, and skip code, quotes, and comments", () => {
+  const md = [
+    "# Release notes",
+    "",
+    "Let's delve into the cache fix.",
+    "It's important to note that tokens expire.",
+    "Great question! The cache is per tab.",
+    "Certainly! Here is the summary.",
+    "I hope this helps.",
+    "In conclusion, ship it.",
+    "It's not just a cache, it's a contract.",
+    "As an AI language model, I cannot say.",
+    "Moreover, the cache is crucial.",
+    "Studies show caching helps.",
+    "It is not a bug, but a feature.",
+    "Fast — simple — secure — yours.",
+    "In summary, ship it.",
+    "Use `delve` as the command name.",
+    'The rule bans "I hope this helps" in replies.',
+    "<!-- In conclusion, this comment is ignored -->",
+    "```",
+    "In conclusion, code is ignored.",
+    "```",
+    "<!-- guardrail-ignore no-ai-slop-prose: quoting a customer email verbatim -->",
+    "I hope this email finds you well.",
+    "The kit has roughly 40 rules, which is a good question to ask about scope.",
+  ].join("\n");
+
+  const res = evaluatePostEdit("docs/release-notes.md", md);
+  assert.equal(res.skipped, false);
+  assert.deepEqual(res.blocking.map((f) => f.line), [3, 4, 5, 6, 7, 8, 9, 10]);
+  assert.deepEqual(res.warnings.map((f) => f.line), [11, 12, 13, 14, 15, 24]);
+  assert.ok([...res.blocking, ...res.warnings].every((f) => f.sourceRule === "prose-writing.md"));
+  assert.ok(res.blocking.every((f) => f.ruleId === "no-ai-slop-prose" && f.severity === "block"));
+  assert.ok(res.warnings.every((f) => f.ruleId === "prose-ai-tell" && f.severity === "warn"));
+  assert.match(res.blocking[0].message, /"delve" is a stock LLM verb/);
+  assert.equal(res.warnings[3].message, "The line chains three or more em-dashes.");
+  assert.equal(evaluatePostEdit("docs/page.mdx", "I hope this helps.").blocking.length, 1);
+
+  // Replies get Tier 1 only
+  assert.ok(findProseIssues(md, { includeWarnings: false }).every((f) => f.severity === "block"));
+
+  // Opt-out
+  const previous = process.env.GUARDRAIL_SKIP_PROSE;
+  process.env.GUARDRAIL_SKIP_PROSE = "1";
+  try {
+    assert.equal(evaluatePostEdit("docs/release-notes.md", md).skipped, true);
+  } finally {
+    if (previous === undefined) delete process.env.GUARDRAIL_SKIP_PROSE;
+    else process.env.GUARDRAIL_SKIP_PROSE = previous;
+  }
+});
+
+test("pre-tool-guard blocks AI-slop commit and PR text and warns on context-dependent words", (t) => {
+  const bash = (command, options = {}) => evaluatePreTool({ tool_name: "Bash", tool_input: { command } }, options);
+  const heredoc = (body) => `git commit -q -F - <<'EOF'\n${body}\nEOF`;
+  const catHeredoc = (body) => `git commit -m "$(cat <<'EOF'\n${body}\nEOF\n)"`;
+
+  const blocked = [
+    'git commit -m "Delve into the fix"',
+    'git add . && git commit -am "I hope this helps"',
+    'git commit --message="In conclusion, done"',
+    'git -C sub commit -m "Here’s the kicker"',
+    'git commit -m "fix: cache" -m "It is important to note the TTL."',
+    heredoc("fix: cache\n\nIt is important to note the TTL."),
+    catHeredoc("fix: cache\n\nAs an AI language model I fixed it."),
+    'gh pr create --title "Delve deeper" --body "Fixes the cache."',
+    'gh pr edit 12 --body "Fixes the cache. I hope this helps."',
+  ];
+  for (const command of blocked) {
+    const res = bash(command);
+    assert.equal(res.blocked, true, command);
+    assert.ok(res.reasons.some((r) => r.includes("[no-ai-slop-prose | prose-writing.md]")), command);
+  }
+  assert.match(bash(blocked[7]).reasons[0], /PR title line 1/);
+
+  const ps = evaluatePreTool({
+    tool_name: "PowerShell",
+    tool_input: { command: "git commit -m @'\nfix: cache\n\nI hope this helps.\n'@" },
+  });
+  assert.equal(ps.blocked, true);
+  assert.equal(ps.reasons.length, 1);
+
+  // A message file named by -F is read relative to the command's cwd
+  const dir = makeTempDir(t, "organic-commit-msg-");
+  fs.writeFileSync(path.join(dir, "msg.txt"), "fix: cache\n\nIn conclusion, it works.\n");
+  assert.equal(bash("git commit -F msg.txt", { cwd: dir }).blocked, true);
+
+  // Clean messages, non-commit commands, and heredocs written to files pass
+  for (const command of [
+    'git commit -m "fix(cache): drop stale entries on logout"',
+    'git log --grep "delve" && echo "In conclusion"',
+    "cat > notes.md <<'EOF'\nIn conclusion\nEOF\ngit commit -m \"docs: add notes\"",
+    'git commit -m "docs: ban the phrase \\"I hope this helps\\" in replies"',
+  ]) {
+    const res = bash(command);
+    assert.equal(res.blocked, false, command);
+    assert.deepEqual(res.warnings, [], command);
+  }
+
+  // Context-dependent words warn without blocking
+  const warnOnly = bash('git commit -m "fix: the token check is crucial for login"');
+  assert.equal(warnOnly.blocked, false);
+  assert.equal(warnOnly.warnings.length, 1);
+  assert.match(warnOnly.warnings[0], /\[WARN\]\[prose-ai-tell \| prose-writing\.md\] commit message line 1: "crucial"/);
+
+  // Opt-out
+  assert.equal(bash(blocked[0], { env: { GUARDRAIL_SKIP_PROSE: "1" } }).blocked, false);
+
+  // extractMessageTexts labels each source
+  assert.deepEqual(
+    extractMessageTexts('gh pr create -t "Fix cache" -b "Drops stale entries"', ".").map((m) => m.label),
+    ["PR title", "PR body"],
+  );
+
+  // CLI: warnings arrive as additionalContext and never carry a permission decision
+  const run = runHookCli(PRE_HOOK_PATH, {
+    tool_name: "Bash",
+    tool_input: { command: 'git commit -m "fix: the token check is crucial"' },
+  });
+  assert.equal(run.status, 0);
+  const output = JSON.parse(run.stdout).hookSpecificOutput;
+  assert.equal(output.hookEventName, "PreToolUse");
+  assert.match(output.additionalContext, /prose-ai-tell/);
+  assert.equal(output.permissionDecision, undefined);
+  const blockedRun = runHookCli(PRE_HOOK_PATH, { tool_name: "Bash", tool_input: { command: blocked[0] } });
+  assert.equal(blockedRun.status, 2);
+  assert.match(blockedRun.stderr, /no-ai-slop-prose/);
+});
+
+test("stop-verify blocks once on AI-slop in Claude's last reply", (t) => {
+  const dir = makeTempDir(t, "organic-reply-");
+  const transcript = path.join(dir, "session.jsonl");
+  const entries = [
+    { type: "assistant", message: { content: [{ type: "text", text: "In conclusion, the old turn is done." }] } },
+    { type: "user", message: { role: "user", content: "Fix the cache" } },
+    {
+      type: "assistant",
+      message: {
+        content: [
+          { type: "text", text: "Great question! Looking now." },
+          { type: "tool_use", id: "t1", name: "Read", input: {} },
+        ],
+      },
+    },
+    { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } },
+    { type: "assistant", isSidechain: true, message: { content: [{ type: "text", text: "I hope this helps" }] } },
+    { type: "assistant", message: { content: [{ type: "text", text: "Fixed the cache. I hope this helps." }] } },
+  ];
+  fs.writeFileSync(transcript, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`);
+
+  const payload = { transcript_path: transcript };
+  assert.equal(readLastReply(payload), "Great question! Looking now.\n\nFixed the cache. I hope this helps.");
+  assert.equal(readLastReply({ last_assistant_message: "Done.", transcript_path: transcript }), "Done.");
+  assert.equal(readLastReply({ transcript_path: path.join(dir, "missing.jsonl") }), "");
+
+  const issues = evaluateReplyProse(payload, {});
+  assert.equal(issues.length, 3);
+  assert.match(issues[0], /\[BLOCK\]\[no-ai-slop-prose \| prose-writing\.md\] your last reply line 1: "Great question!"/);
+  assert.match(issues[1], /your last reply line 3: "I hope this helps"/);
+  assert.match(issues[2], /Send the corrected reply in full/);
+  assert.deepEqual(evaluateReplyProse(payload, { GUARDRAIL_SKIP_PROSE: "1" }), []);
+  assert.deepEqual(evaluateReplyProse(payload, { GUARDRAIL_SKIP_STOP: "1" }), []);
+
+  // Quoted phrases and Tier 2 words do not block a reply
+  assert.deepEqual(
+    evaluateReplyProse({ last_assistant_message: 'The rule bans "I hope this helps". Moreover, it is crucial.' }, {}),
+    [],
+  );
+
+  // CLI: blocks once, then the loop guard lets the corrected reply through
+  const run = runHookCli(STOP_HOOK_PATH, { ...payload, cwd: dir }, { CLAUDE_PROJECT_DIR: dir });
+  assert.equal(run.status, 2);
+  assert.match(run.stderr, /Stop blocked — fix these before finishing:/);
+  assert.match(run.stderr, /your last reply line 1/);
+  const again = runHookCli(STOP_HOOK_PATH, { ...payload, cwd: dir, stop_hook_active: true }, { CLAUDE_PROJECT_DIR: dir });
+  assert.equal(again.status, 0);
 });

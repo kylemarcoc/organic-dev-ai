@@ -9,6 +9,8 @@
  *   (e.g., focused tests `.only`, hardcoded secrets, circular runtime dependencies, layer violations)
  * - Runs local `tsc --noEmit` once per affected `tsconfig.json` project when TS files were modified
  *   so cross-file type errors deferred during mid-refactor edits are caught before stopping
+ * - Blocks once when Claude's last reply contains Tier 1 AI-slop prose (`prose-writing.md`), read from
+ *   `last_assistant_message` or the transcript; the loop guard lets the corrected reply through
  * - Reuses the previous `tsc` and ESLint results (pass or fail) when nothing changed since the last Stop:
  *   same HEAD, same changed/deleted file set, same file sizes and mtimes, same tool invocation. The cache
  *   lives in the OS temp directory so it never shows up in the project's `git status`.
@@ -18,6 +20,7 @@
  * - GUARDRAIL_SKIP_TYPECHECK=1  Skip TypeScript verification at Stop
  * - GUARDRAIL_SKIP_LINT=1       Skip ESLint verification at Stop
  * - GUARDRAIL_NO_STOP_CACHE=1   Always re-run `tsc` and ESLint at Stop, even when nothing changed
+ * - GUARDRAIL_SKIP_PROSE=1      Skip the prose AI-slop checks (replies here; Markdown and commit/PR text elsewhere)
  */
 
 import { spawnSync } from "node:child_process";
@@ -26,6 +29,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { describeProseIssues, findProseIssues } from "./checks/prose-checks.mjs";
 import { evaluatePostEdit } from "./post-edit-guard.mjs";
 import {
   isAnalyzableFile,
@@ -386,6 +390,90 @@ export function evaluateStopVerification(projectRoot, options = {}) {
   };
 }
 
+/** Only the end of a long transcript is read: the last turn is all the reply check needs. */
+const MAX_TRANSCRIPT_TAIL_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Text Claude wrote since the user's last message: `last_assistant_message` when the Stop payload
+ * carries it, otherwise every assistant text block after the last real user turn in `transcript_path`
+ * (JSONL). Subagent (sidechain) entries and tool results are skipped.
+ * @param {{ last_assistant_message?: unknown, transcript_path?: unknown }} payload
+ * @returns {string}
+ */
+export function readLastReply(payload) {
+  if (typeof payload?.last_assistant_message === "string") return payload.last_assistant_message;
+  const transcriptPath = payload?.transcript_path;
+  if (typeof transcriptPath !== "string" || !transcriptPath) return "";
+
+  let raw;
+  try {
+    const size = fs.statSync(transcriptPath).size;
+    const start = Math.max(0, size - MAX_TRANSCRIPT_TAIL_BYTES);
+    const fd = fs.openSync(transcriptPath, "r");
+    try {
+      const buf = Buffer.alloc(size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      raw = buf.toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+    // A tail read can start mid-line; drop the partial first line.
+    if (start > 0) raw = raw.slice(raw.indexOf("\n") + 1);
+  } catch {
+    return "";
+  }
+
+  const entries = [];
+  for (const line of raw.split(/\r?\n/)) {
+    if (!line.trim()) continue;
+    try {
+      entries.push(JSON.parse(line));
+    } catch {
+      // Skip malformed lines.
+    }
+  }
+
+  const texts = [];
+  for (let i = entries.length - 1; i >= 0; i -= 1) {
+    const entry = entries[i];
+    if (!entry || entry.isSidechain) continue;
+    const content = entry.message?.content;
+    if (entry.type === "user") {
+      const toolResultsOnly =
+        Array.isArray(content) && content.length > 0 && content.every((b) => b?.type === "tool_result");
+      if (!toolResultsOnly && !entry.isMeta) break;
+      continue;
+    }
+    if (entry.type === "assistant" && Array.isArray(content)) {
+      const text = content
+        .filter((b) => b?.type === "text" && typeof b.text === "string")
+        .map((b) => b.text)
+        .join("\n");
+      if (text) texts.unshift(text);
+    }
+  }
+  return texts.join("\n\n");
+}
+
+/**
+ * Tier 1 prose AI-slop in Claude's last reply (`prose-writing.md`). Tier 2 words are not checked:
+ * a Stop hook can only pass feedback back by blocking.
+ * @param {object} payload Stop hook payload
+ * @param {NodeJS.ProcessEnv} [env]
+ * @returns {string[]}
+ */
+export function evaluateReplyProse(payload, env = process.env) {
+  if (env.GUARDRAIL_SKIP_STOP === "1" || env.GUARDRAIL_SKIP_PROSE === "1") return [];
+  const reply = readLastReply(payload);
+  if (!reply.trim()) return [];
+  const findings = findProseIssues(reply, { includeWarnings: false });
+  if (findings.length === 0) return [];
+  return [
+    ...describeProseIssues("your last reply", findings),
+    "[reply] Send the corrected reply in full; the user already saw the original.",
+  ];
+}
+
 function readStdin() {
   return new Promise((resolve) => {
     let data = "";
@@ -426,11 +514,10 @@ async function main() {
 
   const projectRoot = process.env.CLAUDE_PROJECT_DIR || payload?.cwd || process.cwd();
   const result = evaluateStopVerification(projectRoot, { cacheDir: DEFAULT_STOP_CACHE_DIR });
+  const issues = [...evaluateReplyProse(payload), ...result.issues];
 
-  if (result.blocked) {
-    process.stderr.write(
-      `Stop blocked — fix these in modified files before finishing:\n${result.issues.map((i) => `- ${i}`).join("\n")}\n`,
-    );
+  if (issues.length > 0) {
+    process.stderr.write(`Stop blocked — fix these before finishing:\n${issues.map((i) => `- ${i}`).join("\n")}\n`);
     process.exit(2);
   }
 

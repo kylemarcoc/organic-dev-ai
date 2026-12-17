@@ -342,7 +342,7 @@ function buildPlaywrightConfig(kitRoot) {
 
 function buildProjectClaudeMd(appName, withRouter, withMotion) {
   const routerNote = withRouter
-    ? "- `src/app/router.tsx` — Route table (route `ErrorBoundary`, `*` 404); `src/app/routes.tsx` — lazy route views, each rendering its own `<title>`; `src/app/RootLayout.tsx` — skip link, `<Suspense>` + `<Outlet />`, `<ScrollRestoration />`.\n"
+    ? "- `src/app/router.tsx` — Route table (route `ErrorBoundary`, `*` 404).\n- `src/app/routes.tsx` — Lazy route views, each rendering its own `<title>`.\n- `src/app/RootLayout.tsx` — Skip link, `<Suspense>` + `<Outlet />`, `<ScrollRestoration />`.\n"
     : "";
   const motionNote = withMotion
     ? "- `src/shared/ui/MotionProvider.tsx` — `LazyMotion` (strict, features loaded on demand from `motion-features.ts`) + `MotionConfig reducedMotion=\"user\"`, wired in `providers.tsx`. Animate with `m.*` from `motion/react-m`, never `motion.*` or `framer-motion`.\n"
