@@ -17,7 +17,7 @@ paths:
 ## Be Specific
 - Name the real object, outcome, or number ("Sync 3 calendars in one view"), not filler adjectives ("A seamless, powerful experience").
 - Avoid stock marketing phrasing: "unlock the power of", "harness the power of", "unlock your potential", "elevate your workflow", "take X to the next level", "look no further", "in today's fast-paced world", "don't take our word for it", "it's not just X — it's Y", "whether you're X or Y", and "Welcome to <ProductName>" heroes that restate the logo.
-- Use buzzwords (seamless, effortless, cutting-edge, next-level, world-class, all-in-one, revolutionary, revolutionize, supercharge, empower, leverage) only to state a checkable fact, and never stack them.
+- Don't use buzzwords (seamless, effortless, cutting-edge, next-level, world-class, all-in-one, revolutionary, revolutionize, supercharge, empower, leverage); state the checkable fact they stand in for. When the word is itself the fact (financial leverage), mark it with `guardrail-ignore no-ai-slop-copy: <reason>`.
 - Rewrite any headline that would read the same on another product's page.
 
 ## Labels & Links
@@ -34,10 +34,11 @@ paths:
 
 ## Tone & Formatting
 - No decorative emoji in headings, buttons, labels, titles, or nav items (screen readers announce their names); use the shared icon primitive with `aria-hidden`.
-- Avoid fragment slogans ("Fast. Simple. Secure."), stacked exclamation marks, and chains of em-dashes.
+- Avoid fragment slogans ("Fast. Simple. Secure."), stacked exclamation marks, and chains of three or more em-dashes.
 - Size lists and feature grids to the real content; don't pad or trim to three items by default.
 - Match the host app's voice, tense, and person ("you"/"your") instead of introducing a new tone.
 - With an i18n catalog, add or edit keys there instead of hardcoding literals (keys, plurals, and interpolation: `i18n.md`).
 
 ## Enforcement
-- `post-edit-guard` warns on placeholder copy, UI emoji, and stock phrases (`no-placeholder-copy`, `no-emoji-in-ui-copy`, `no-ai-slop-copy`); mark intentional brand voice with `guardrail-ignore <rule-id>: <reason>`. `jsx-a11y-x/anchor-ambiguous-text` (`templates/eslint.config.mjs`) flags ambiguous link text; `ui-ux-reviewer` judges the rest.
+- `post-edit-guard` and the Stop gate block, in JSX/HTML UI text: placeholder copy (`no-placeholder-copy`); emoji (`no-emoji-in-ui-copy`); the stock phrases, buzzwords, success and error clichés, fragment slogans, stacked `!!`, em-dash chains, hardcoded social-proof counts, bare "Something went wrong", and "Welcome to <Product>" `<h1>`s named above (`no-ai-slop-copy`); and `Submit`/`OK`/`Go` buttons and "click here"/"learn more" links (`no-vague-ui-label`). Mark intentional exceptions with `guardrail-ignore <rule-id>: <reason>`.
+- `ui-ux-reviewer` judges what a pattern can't: made-up stats beyond hardcoded counts, headlines that fit any product, lists padded to three, term consistency, and sentence case.

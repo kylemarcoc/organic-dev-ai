@@ -1703,7 +1703,7 @@ test("post-edit-guard output groups repeated findings, caps warnings with a +N m
       "      <button onClick={() => {}}>Save</button>",
       '      <a href="/about">About</a>',
       "      {items.map((it, i) => <p key={i}>{it}</p>)}",
-      '      <p className="z-[9999] w-[1200px]">Lorem ipsum dolor sit amet</p>',
+      '      <p className="z-[9999] w-[1200px]">Invoice total</p>',
       "    </div>",
       "  );",
       "}",
@@ -3370,7 +3370,7 @@ test("post-edit-guard warns on undisposed WebGL renderers and gates 3D hover to 
   assert.equal(hover3d("src/shared/ui/Tilt.tsx").length, 1);
 });
 
-test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
+test("post-edit-guard blocks placeholder, emoji, and AI-slop UI copy", () => {
   const ui = [
     'const features = [{ title: "Feature 1", description: "Exports invoices as CSV" }];',
     "export function Landing() {",
@@ -3396,20 +3396,21 @@ test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
     "}",
   ].join("\n");
   const res = evaluatePostEdit("src/features/landing/Landing.tsx", ui);
-  assert.deepEqual(res.blocking, []);
-  const rule = (id) => res.warnings.filter((w) => w.ruleId === id);
+  assert.deepEqual(res.warnings.filter((w) => w.sourceRule === "ui-copy.md"), []);
+  const rule = (id) => res.blocking.filter((w) => w.ruleId === id);
   assert.deepEqual(rule("no-placeholder-copy").map((w) => w.line), [1, 8]);
   assert.deepEqual(rule("no-emoji-in-ui-copy").map((w) => w.line), [6, 7, 19]);
-  assert.deepEqual(rule("no-ai-slop-copy").map((w) => w.line), [5, 7, 14]);
+  assert.deepEqual(rule("no-ai-slop-copy").map((w) => w.line), [5, 7, 12, 14]);
   assert.match(rule("no-ai-slop-copy")[1].remediation, /Invoice sent/);
-  const copyHits = res.warnings.filter((w) => w.sourceRule === "ui-copy.md");
-  assert.equal(copyHits.length, 8);
+  assert.match(rule("no-ai-slop-copy")[2].message, /buzzword/);
+  assert.deepEqual(rule("no-vague-ui-label").map((w) => w.line), [7]);
+  const copyHits = res.blocking.filter((w) => w.sourceRule === "ui-copy.md");
+  assert.equal(copyHits.length, 10);
+  assert.ok(copyHits.every((w) => w.severity === "block"));
 
   // Test files are exempt
-  assert.equal(
-    evaluatePostEdit("src/features/landing/Landing.test.tsx", ui).warnings.filter((w) => w.sourceRule === "ui-copy.md").length,
-    0,
-  );
+  const testRes = evaluatePostEdit("src/features/landing/Landing.test.tsx", ui);
+  assert.equal([...testRes.blocking, ...testRes.warnings].filter((w) => w.sourceRule === "ui-copy.md").length, 0);
 
   // HTML: `<title>` text is checked; commented-out text is not
   const html = [
@@ -3418,7 +3419,7 @@ test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
     "<!-- lorem ipsum -->",
     "</head></html>",
   ].join("\n");
-  const htmlHits = evaluatePostEdit("index.html", html).warnings.filter((w) => w.sourceRule === "ui-copy.md");
+  const htmlHits = evaluatePostEdit("index.html", html).blocking.filter((w) => w.sourceRule === "ui-copy.md");
   assert.deepEqual(htmlHits.map((w) => [w.line, w.ruleId]), [
     [2, "no-emoji-in-ui-copy"],
     [2, "no-ai-slop-copy"],
@@ -3437,11 +3438,48 @@ test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
     "  </section>",
     ");",
   ].join("\n");
-  const clicheHits = evaluatePostEdit("src/features/landing/Hero.tsx", cliches).warnings.filter(
+  const clicheHits = evaluatePostEdit("src/features/landing/Hero.tsx", cliches).blocking.filter(
     (w) => w.ruleId === "no-ai-slop-copy",
   );
   assert.deepEqual(clicheHits.map((w) => w.line), [3, 4, 5, 6]);
   assert.match(clicheHits[3].remediation, /Couldn't save/);
+
+  // Former review-only patterns; runtime data, onboarding headlines, single em-dash pairs, and
+  // actionable errors stay clean
+  const patterns = [
+    "export const Landing = () => (",
+    "  <main>",
+    "    <h1>Welcome to Ledgerly</h1>",
+    "    <p>It's not just a tool — it's a platform</p>",
+    "    <p>Whether you're a startup or an enterprise</p>",
+    "    <p>Trusted by 10,000+ teams</p>",
+    "    <p>Effortless setup, cutting-edge analytics</p>",
+    "    <p>Fast. Simple. Secure.</p>",
+    "    <p>Invoice sent!!</p>",
+    "    <p>Fast — simple — secure — yours</p>",
+    "    <p>Something went wrong.</p>",
+    "    <p>Awesome! Your invoice is out.</p>",
+    '    <button type="submit" onClick={() => track("submit")}>Submit</button>',
+    '    <a href="/pricing">Learn more</a>',
+    "    <p>To export, click here.</p>",
+    "    <p>Trusted by {teamCount} teams</p>",
+    "    <h1>Welcome to your workspace</h1>",
+    "    <p>Something went wrong. Refresh the page and try again.</p>",
+    "    <p>Exports — the fast way — are ready</p>",
+    '    <a href="/pricing">Read the pricing guide</a>',
+    '    <button type="button">Save draft</button>',
+    "    <p>Dr. Smith signed it. Invoice sent.</p>",
+    '    <p>{isReady && !!count ? "Ready" : "Wait"}</p>',
+    "    {/* guardrail-ignore no-ai-slop-copy: the product reports financial leverage */}",
+    "    <p>Track leverage ratios</p>",
+    "  </main>",
+    ");",
+  ].join("\n");
+  const patternRes = evaluatePostEdit("src/features/landing/Patterns.tsx", patterns);
+  const linesFor = (id) => patternRes.blocking.filter((w) => w.ruleId === id).map((w) => w.line);
+  assert.deepEqual(linesFor("no-ai-slop-copy"), [3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepEqual(linesFor("no-vague-ui-label"), [13, 14, 15]);
+  assert.deepEqual(patternRes.warnings.filter((w) => w.sourceRule === "ui-copy.md"), []);
 });
 
 test("post-edit-guard blocks the legacy Base UI package and gates headless-library warnings on Base UI hosts", (t) => {

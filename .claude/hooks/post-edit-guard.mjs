@@ -3445,8 +3445,8 @@ export function evaluatePostEdit(filePath, content) {
     }
   }
 
-  // 20d3. UI copy: placeholder copy, emoji in UI text, stock generated phrases, and hardcoded
-  // strings in i18n hosts (Tier 2, ui-copy.md, i18n.md)
+  // 20d3. UI copy: placeholder copy, emoji in UI text, and stock generated phrases (Tier 1,
+  // ui-copy.md); hardcoded strings in i18n hosts (Tier 2, i18n.md)
   if ((isJsxTsx || isHtml) && !isTestFile) {
     const isI18nHost = () => hasI18nLibrary(hostDependencies(absFilePath));
     for (const hit of findUiCopyIssues(codeLines, { isJsxTsx, isHtml, isI18nHost })) {
