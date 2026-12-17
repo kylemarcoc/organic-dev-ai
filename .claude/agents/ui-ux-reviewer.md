@@ -18,10 +18,13 @@ Single-file pattern checks (Tailwind v3 directives, `h-screen`/`w-screen`, dynam
    - Flag features that restyle buttons, inputs, cards, or dialogs instead of composing existing shared primitives and variants, competing primary actions in one view, and spacing/type values that drift from the token scale used elsewhere. Flag hand-rolled dialogs, menus, listboxes, and tooltips where the repo's headless library (Base UI by default) has the primitive, and a second headless library mixed into one app.
 2. **Hierarchy & Layout Resilience (`.claude/rules/ui-ux.md`, `.claude/rules/tailwind-css.md`)**
    - Verify a clear title and heading structure, related content grouped together, readable line lengths, bounded content width, and layouts that survive long, translated, or missing text.
+   - Flag unrequested decorative widgets (KPI strips, sparklines, stat cards, icon-circle feature grids), cards nested in cards, heavy resting shadows or glows, and saturated color spent on chrome instead of status, data, or the primary action.
 3. **Interaction States, Feedback & Destructive Actions (`.claude/rules/ui-ux.md`, `.claude/rules/error-handling.md`)**
    - Verify every changed control covers hover, active, disabled, pending, and selected states; actions give visible success/error feedback; and destructive actions confirm or offer undo with a named, danger-styled control and safe default focus.
-4. **Responsive & Narrow-Viewport Behavior (`.claude/rules/ui-ux.md`)**
+   - Flag controls wired to nothing across files (filters or tabs whose value no query or list reads, badges with invented counts), refetches that replace loaded content with skeletons, and empty states that do not distinguish filtered-empty from truly empty.
+4. **Responsive & Narrow-Viewport Behavior (`.claude/rules/ui-ux.md`, `.claude/rules/responsive-design.md`)**
    - Verify views work at 320px CSS width without page-level horizontal scroll, dense regions stack or scroll inside their own container, and no information or action is reachable only on hover.
+   - Flag hover enhancements gated on width instead of pointer type, stateful components or forms rendered twice and hidden per breakpoint, slot-driven components sized by viewport breakpoints instead of container queries, fixed chrome without safe-area padding, and inputs missing the `type`/`inputMode`/`autoComplete` their data needs.
 5. **Motion & Transient UI (`.claude/rules/motion-interaction.md`)**
    - Verify timing and easing come from shared tokens or primitives rather than per-feature values; exit animations actually run (the element is not unmounted first); toggled overlays reverse smoothly mid-animation; tooltips, popovers, and menus are anchored with collision handling, light-dismiss, and keep one open per group; each overlay has a single open-state source; and reduced motion swaps movement for a fade instead of dropping feedback.
 6. **Copy & Content (`.claude/rules/ui-copy.md`)**

@@ -18,6 +18,7 @@ Deliver a cohesive, strictly typed, accessible, and tested vertical-slice featur
    - `package.json`, `tsconfig.json`, `eslint.config.*`, and `vite.config.*`.
    - Folder layout (`src/features/` vs. brownfield convention), shared HTTP/API client (`src/shared/api/`), design tokens (`src/styles/`), and test utilities (`tests/`).
 3. Match the host repository's established conventions. Use `src/features/<feature-name>/` only in feature-first repos or repos without an existing convention.
+4. **Requirements gate**: if acceptance criteria are still ambiguous after the user's answers, or the feature spans two or more user roles or flows, launch the read-only `product-analyst` subagent with the request and the files you read, and resolve its Blocking gaps with the user before planning. Otherwise record `product-analyst: skipped (<reason>)`.
 
 ## 2. State a Concise Plan
 
@@ -26,6 +27,8 @@ Before editing files, outline:
 - **State boundaries**: Server state (TanStack Query) vs. local/URL UI state.
 - **UI states**: Loading (`isPending`), error (with recovery/retry), empty, populated, and mutation feedback.
 - **Verification plan**: Exact targeted tests, `typecheck`, `lint`, `build`, and E2E checks to run.
+
+**Architecture gate**: if the plan touches two or more features or layers, adds a shared abstraction, store, or dependency, or changes an API, schema, or route contract, launch the read-only `software-architect` subagent with the plan and the touched paths, and revise the plan until it has no Blocking findings. Otherwise record `software-architect: skipped (<reason>)`.
 
 ## 3. Stamp Slice Skeleton Deterministically
 
@@ -50,4 +53,4 @@ Pass `--with-hooks` or `--with-lib` only when the feature genuinely needs non-tr
 1. Run narrow checks first: targeted Vitest spec -> `typecheck` -> `lint`.
 2. Run broader checks when touching shared/routing code: full unit test suite, production `build`, and relevant Playwright E2E spec (if runnable).
 3. Inspect `git status` and `git diff` to remove dead code, unused imports, or unrelated churn.
-4. Report exact commands executed, observed results, and any checks that could not be run.
+4. Report exact commands executed, observed results, and any checks that could not be run, plus the `product-analyst` and `software-architect` outcomes or their recorded skip reasons.

@@ -1,0 +1,38 @@
+# CI for the organic-dev-ai kit itself (not a target-repo template; see templates/ci.github-actions.yml for that).
+# The kit has zero dependencies, so there is no install step. Windows is in the matrix because the hooks
+# parse PowerShell and Windows paths, and target repos commonly run Claude Code on Windows.
+
+name: Kit Checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kit-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Validate & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      - name: Validate rules, skills, subagents, index sync, templates & hook config
+        run: npm run validate
+
+      - name: Run hook & validator tests
+        run: npm test

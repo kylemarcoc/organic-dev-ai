@@ -4605,3 +4605,44 @@ test("prepare-release preflight inventories a tagged range, source maps, lockfil
   assert.equal(cli("--nope").status, 2);
   assert.equal(cli("--range", "v9.9.9").status, 2);
 });
+
+test("post-edit-guard warns on dead controls (empty onClick, bare href=\"#\") in JSX/TSX", () => {
+  const view = [
+    "export function Toolbar({ onSave }: { onSave: () => void }) {",
+    "  return (",
+    "    <nav>",
+    '      <a href="#">Docs</a>',
+    '      <a href="#main">Skip to content</a>',
+    '      <a href={"#"}>Help</a>',
+    '      <button type="button" onClick={() => {}}>Export</button>',
+    '      <button type="button" onClick={() => undefined}>Share</button>',
+    '      <button type="button" onClick={() => onSave()}>Save</button>',
+    "    </nav>",
+    "  );",
+    "}",
+  ].join("\n");
+  const dead = evaluatePostEdit("src/shared/ui/Toolbar.tsx", view).warnings.filter((w) => w.ruleId === "no-dead-control");
+  assert.deepEqual(
+    dead.map((w) => [w.line, w.sourceRule]),
+    [
+      [4, "ui-ux.md"],
+      [6, "ui-ux.md"],
+      [7, "ui-ux.md"],
+      [8, "ui-ux.md"],
+    ],
+  );
+
+  // Test files and plain .ts modules are exempt; guardrail-ignore suppresses an intentional stub
+  assert.equal(
+    evaluatePostEdit("src/shared/ui/Toolbar.test.tsx", view).warnings.filter((w) => w.ruleId === "no-dead-control").length,
+    0,
+  );
+  const ignored = view.replace(
+    '      <button type="button" onClick={() => {}}>Export</button>',
+    '      {/* guardrail-ignore no-dead-control: export lands in the next PR behind a flag */}\n      <button type="button" onClick={() => {}}>Export</button>',
+  );
+  const ignoredLines = evaluatePostEdit("src/shared/ui/Toolbar.tsx", ignored)
+    .warnings.filter((w) => w.ruleId === "no-dead-control")
+    .map((w) => w.line);
+  assert.deepEqual(ignoredLines, [4, 6, 9]);
+});

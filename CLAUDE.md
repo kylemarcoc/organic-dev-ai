@@ -27,7 +27,8 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/react-hook-form.md` | Form components, hooks & modules | Zod resolver validation, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
 | `.claude/rules/zod.md` | Schema, API, config, form, routes | Zod v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, safe coercion, discriminated unions |
 | `.claude/rules/tailwind-css.md` | CSS & JSX/TSX | Tailwind v4 `@theme`/`@utility`/CSS-first setup, semantic tokens, `cn()`, static classes, logical props, layout resilience |
-| `.claude/rules/ui-ux.md` | JSX/TSX | Shared-primitive reuse, visual hierarchy, complete interaction states, destructive-action safety, actionable feedback, 320px responsive behavior |
+| `.claude/rules/ui-ux.md` | JSX/TSX | Shared-primitive reuse, visual hierarchy & restraint (no generated-UI clichés), complete interaction states, no dead controls, refetch without skeleton flashes, destructive-action safety, actionable feedback, 320px responsive behavior |
+| `.claude/rules/responsive-design.md` | JSX/TSX, CSS, `index.html` | Landscape & 200% zoom, container queries & intrinsic grids, safe areas & `svh`/`dvh`, pointer-type (not width) hover gating, mobile keyboard attributes, single-mount adaptation, wide tables |
 | `.claude/rules/motion-interaction.md` | JSX/TSX, CSS | Motion tokens, `transform`/`opacity` only, enter/exit & interruptible transitions, layout-stable hover, tooltip/popover/menu behavior (WCAG 1.4.13), single open-state source |
 | `.claude/rules/base-ui.md` | `shared/ui`, `components/ui` wrappers | Base UI as default headless library (one per app), subpath imports, part anatomy, `render` composition, `data-open`/`data-starting-style` styling, `Dialog.Title`/`AlertDialog`, portal stacking & `CSPProvider` |
 | `.claude/rules/ui-copy.md` | JSX/TSX, HTML, i18n catalogs | No made-up stats/testimonials or placeholder copy, specific (non-generic) wording, verb + object labels & descriptive links, actionable status/error/empty copy, no decorative emoji |
@@ -42,7 +43,8 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | Skill File | Slash Command | Purpose |
 | --- | --- | --- |
 | `.claude/skills/scaffold-react-app/SKILL.md` | `/scaffold-react-app` | User-only (`disable-model-invocation: true`) React + Vite + TS + Tailwind v4 + TanStack Query v5 + Zod scaffold backed by `scripts/scaffold.mjs` |
-| `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans, generates (`scripts/create-slice.mjs`), wires, and tests a vertical-slice feature matching host repo conventions |
+| `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans (with conditional `product-analyst` / `software-architect` gates), generates (`scripts/create-slice.mjs`), wires, and tests a vertical-slice feature matching host repo conventions |
+| `.claude/skills/debug-and-fix/SKILL.md` | `/debug-and-fix` | Reproduce-first bug and flaky-test fixing: hard reproduction gate before production edits, root cause as `path:line` + invariant, permanent regression test, conditional reviewers, fixed-format report |
 | `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel with local verification on git-changed files (plus the viewport scan when given an app URL) |
 | `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Renders routes at 320/375/768/1280px with the target repo's local Playwright (`scripts/viewport-scan.mjs`; skips cleanly without it), reports overflow and small targets, and hands screenshots to `ui-ux-reviewer` |
 | `.claude/skills/prepare-release/SKILL.md` | `/prepare-release` | Pre-deploy GO/NO-GO gate: verification and dependency audit, release preflight (`scripts/release-preflight.mjs`: scope, high-risk surfaces, lockfiles, public source maps, release ID), cache/rewrite/config review, conditional `security-a11y-auditor`, rollback plan |
@@ -56,6 +58,8 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/agents/security-a11y-auditor.md` | `security-a11y-auditor` | Read-only frontend XSS/auth/CSRF/CSP security and WCAG 2.2 AA accessibility audit |
 | `.claude/agents/ui-ux-reviewer.md` | `ui-ux-reviewer` | Read-only UI/UX design review: primitive reuse, hierarchy, interaction states, motion & overlays, destructive actions, copy, and narrow viewports |
 | `.claude/agents/test-reviewer.md` | `test-reviewer` | Read-only Vitest/RTL & Playwright contract, locator, 4-state coverage, adversarial QA scenarios, MSW isolation, and flake review |
+| `.claude/agents/product-analyst.md` | `product-analyst` | Read-only pre-plan requirements review: ambiguity, journeys & edge states, observable acceptance criteria, non-goals, open questions |
+| `.claude/agents/software-architect.md` | `software-architect` | Read-only pre-code plan review: dependency direction & cycles, single-owner state map, contract & rollback safety, proportionality |
 
 ## Deterministic Hooks
 
@@ -82,3 +86,4 @@ Starter static-analysis, CI, E2E, formatting, pre-commit, and CSP templates for 
   - `npm run validate` (`node scripts/validate-rules.mjs`) — validates rules, skills, subagents, index sync, templates, and hook config.
   - `npm test` (`node --test scripts/test-guardrails.mjs`) — runs unit and CLI tests for hooks and the validator.
   - `npm run check` — runs both validation and tests.
+- `.github/workflows/ci.yml` runs `npm run validate` and `npm test` on Ubuntu and Windows for every push to `main` and every pull request.

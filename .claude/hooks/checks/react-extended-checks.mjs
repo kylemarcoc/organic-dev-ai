@@ -41,6 +41,10 @@ const DOWNLOAD_EXT_RE = /\.(?:pdf|csv|zip|gz|tar|png|jpe?g|webp|svg|ico|mp4|mp3|
 const LEAKED_CONDITIONAL_RE =
   /(?<![!&|><=\w$.])(?:[A-Za-z_$][\w$.]*\.length|(?:count|total|totalCount|itemCount|numItems|size))\s*&&\s*\(?\s*<[A-Za-z]/;
 
+// Dead controls: `onClick={() => {}}` / `onClick={() => undefined}` and a bare `href="#"` (skip links like `href="#main"` are fine).
+const EMPTY_ONCLICK_RE = /\bonClick=\{\s*(?:async\s*)?\(\s*\)\s*=>\s*(?:\{\s*\}|undefined|null)\s*\}/;
+const HASH_ONLY_HREF_RE = /\bhref=(?:(["'])#\1|\{\s*(["'`])#\2\s*\})/;
+
 const ZOD_V4_REMOVED_ERRORS_RE =
   /(?:\.error|\b(?:zodError|parseError|validationError|zErr))\.errors\b/;
 const ZOD_V4_DEPRECATED_FORMAT_RE =
@@ -812,6 +816,18 @@ export function findExtendedReactIssues(content, codeLines, ctx) {
         lineIndex: i,
         message: "Assigning an internal path to `location.href` forces a full page reload instead of SPA navigation.",
         remediation: 'Use `useNavigate()` or `<Link to="...">` from `"react-router"` (or document intentional hard reload with `guardrail-ignore`).',
+      });
+    }
+
+    // 10b. no-dead-control: `onClick={() => {}}` or `href="#"` in JSX/TSX (Tier 2: warn)
+    if (isJsxTsx && !isTestFile && (EMPTY_ONCLICK_RE.test(codeLine) || HASH_ONLY_HREF_RE.test(codeLine))) {
+      findings.push({
+        severity: "warn",
+        ruleId: "no-dead-control",
+        sourceRule: "ui-ux.md",
+        lineIndex: i,
+        message: "Control does nothing when activated (`onClick={() => {}}` or `href=\"#\"`), so it looks interactive but is dead.",
+        remediation: "Wire the control to real behavior, use `<Link to=\"...\">` for navigation, or leave it out until it works (document an intentional stub with `guardrail-ignore`).",
       });
     }
 
