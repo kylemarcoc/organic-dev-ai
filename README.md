@@ -43,6 +43,7 @@ organic-dev-ai/
 │   │   ├── ui-copy.md                       # Scoped to JSX/TSX, HTML & i18n catalogs: specific, honest UI copy (no AI slop)
 │   │   ├── security.md                      # Scoped to app code, HTML, config, deps, env
 │   │   ├── seo.md                           # Scoped to index.html, robots.txt, router, routes, pages, layouts
+│   │   ├── release-deployment.md            # Scoped to index.html, Vite config, hosting configs, service workers, env config, CI
 │   │   ├── performance.md                   # Scoped to app code, CSS, HTML, Vite config
 │   │   └── testing.md                       # Scoped to Vitest & Playwright test files
 │   ├── skills/
@@ -55,9 +56,12 @@ organic-dev-ai/
 │   │   ├── audit-diff/
 │   │   │   ├── SKILL.md                     # /audit-diff parallel multi-agent pre-PR audit workflow
 │   │   │   └── scripts/static-scan.mjs      # Deterministic post-edit-guard scan over a git diff
-│   │   └── check-responsive/
-│   │       ├── SKILL.md                     # /check-responsive rendered mobile + desktop layout check
-│   │       └── scripts/viewport-scan.mjs    # Viewport scan via the target repo's local Playwright (skips without it)
+│   │   ├── check-responsive/
+│   │   │   ├── SKILL.md                     # /check-responsive rendered mobile + desktop layout check
+│   │   │   └── scripts/viewport-scan.mjs    # Viewport scan via the target repo's local Playwright (skips without it)
+│   │   └── prepare-release/
+│   │       ├── SKILL.md                     # /prepare-release pre-deploy GO/NO-GO gate
+│   │       └── scripts/release-preflight.mjs # Release scope, high-risk surfaces, lockfiles, source maps & release ID
 │   └── agents/
 │       ├── react-reviewer.md                # Read-only React 19, state-boundary, and architecture reviewer
 │       ├── security-a11y-auditor.md         # Read-only frontend security, auth, and WCAG 2.2 AA auditor
@@ -115,6 +119,7 @@ Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim p
 - **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, stamps vertical-slice boilerplate via `scripts/create-slice.mjs`, implements and wires domain logic/tests against `.claude/rules/*.md`, and runs verification gates.
 - **`/audit-diff [base-branch | --staged] [--url <app-url>]`** (`.claude/skills/audit-diff/SKILL.md`) — Runs `scripts/static-scan.mjs` (the `post-edit-guard` checks over the diff) and, when UI changed and an app URL is given, the `/check-responsive` viewport scan, then fans out `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel against git-changed files alongside local verification commands, merging results into a single pre-PR release checklist; viewport-scan screenshots go to `ui-ux-reviewer`.
 - **`/check-responsive <base-url> [route ...]`** (`.claude/skills/check-responsive/SKILL.md`) — Runs `scripts/viewport-scan.mjs` against a running dev server (loopback hosts only—`localhost`, `*.localhost`, `127.x`, `[::1]`—unless `--allow-remote` is passed) using the target repo's own Playwright (`@playwright/test`, `playwright`, or `playwright-core`, found by walking up to the git root; prints `[SKIPPED]` and exits `0` when Playwright or its Chromium browser is missing—this kit never installs it). At 320, 375, 768, and 1280px (override with `--viewports`; widths under 1024px emulate touch devices) it reports `[BLOCK]` page-level horizontal overflow or a layout viewport that ignores device width, and `[WARN]` outermost elements crossing the viewport edge (scroll/clip containers excluded) and interactive targets under 24×24px (WCAG 2.5.8 inline and spacing exceptions applied). Output matches `static-scan.mjs` (`[BLOCK]`/`[WARN]` lines, exit `0`/`1`/`2`) plus `[SCREENSHOT]` paths to full-page PNGs (`--out <dir>`, default a new OS temp directory) for `ui-ux-reviewer`.
+- **`/prepare-release [--range <last-release-ref>[..HEAD]] [--dist <dir>] [--url <preview-url>]`** (`.claude/skills/prepare-release/SKILL.md`) — Pre-deploy GO/NO-GO gate. Runs the repo's typecheck, lint, tests, production build, and production dependency audit, then `scripts/release-preflight.mjs`, which inventories the release range (default: latest tag..HEAD) by high-risk surface (migrations, env/config, hosting/CI, service worker, auth/billing, headers/routing, dependencies) and reports `[BLOCK]` multiple lockfiles or built files referencing a `sourceMappingURL`, plus `[WARN]` uncommitted changes, missing or unchanged lockfiles, leftover `.map` files, and a build without the HEAD SHA (exit `0`/`1`/`2`). The skill then reviews changed hosting, config, migration, and service-worker files against `.claude/rules/release-deployment.md`, optionally checks a preview URL's headers and 404s, runs `security-a11y-auditor` when auth, env, header, routing, or hosting files changed, and ends with a verdict, gate ledger, rollback plan, and post-deploy smoke checklist. It never deploys, tags, or pushes.
 
 ## Specialized Subagents
 

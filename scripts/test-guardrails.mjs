@@ -40,6 +40,13 @@ import {
   parseViewportArgs,
   resolveRouteUrl,
 } from "../.claude/skills/check-responsive/scripts/viewport-scan.mjs";
+import {
+  classifySurfaces,
+  formatPreflightReport,
+  normalizeRange,
+  parseReleaseArgs,
+  runReleasePreflight,
+} from "../.claude/skills/prepare-release/scripts/release-preflight.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
 import { validateRepository } from "./validate-rules.mjs";
 
@@ -4471,4 +4478,130 @@ test("pre-tool-guard follows loops, arrays, functions, aliases, runtime-only fla
     .map(([tool_name, command, cwd]) => [tool_name, command, run(tool_name, command, cwd).reasons])
     .filter(([, , reasons]) => reasons.length > 0);
   assert.deepEqual(notAllowed, [], "Expected these commands to be allowed");
+});
+
+test("prepare-release preflight validates ranges and classifies high-risk surfaces", () => {
+  assert.equal(normalizeRange("v1.2.0"), "v1.2.0..HEAD");
+  assert.equal(normalizeRange("v1.2.0..main"), "v1.2.0..main");
+  assert.equal(normalizeRange("main...topic"), "main...topic");
+  assert.throws(() => normalizeRange("--output=x"), /Invalid range/);
+  assert.throws(() => normalizeRange("a..b..c"), /Invalid range/);
+  assert.throws(() => normalizeRange("..HEAD"), /Invalid range/);
+  assert.equal(parseReleaseArgs(["--range", "v1"]).range, "v1..HEAD");
+  assert.equal(parseReleaseArgs(["--dist", "build", "--json"]).distDir, "build");
+  assert.throws(() => parseReleaseArgs(["--range"]), /requires a value/);
+  assert.throws(() => parseReleaseArgs(["--range", "--json"]), /requires a value/);
+  assert.throws(() => parseReleaseArgs(["--nope"]), /Unknown option/);
+
+  const surfaces = classifySurfaces([
+    "prisma/migrations/001_init/migration.sql",
+    ".env.example",
+    "src/shared/config/env.ts",
+    "vercel.json",
+    "public/_headers",
+    ".github/workflows/deploy.yml",
+    "public/sw.js",
+    "src/features/auth/api/login.ts",
+    "src/features/billing/components/Plans.tsx",
+    "vite.config.ts",
+    "src/app/router.tsx",
+    "package.json",
+    "pnpm-lock.yaml",
+    "src/features/todos/components/TodoList.tsx",
+    ".claude/hooks/session-context.mjs",
+    ".claude/settings.json",
+  ]);
+  assert.deepEqual(surfaces.migrations, ["prisma/migrations/001_init/migration.sql"]);
+  assert.deepEqual(surfaces.envAndConfig, [".env.example", "src/shared/config/env.ts"]);
+  assert.deepEqual(surfaces.hostingAndCi, ["vercel.json", "public/_headers", ".github/workflows/deploy.yml"]);
+  assert.deepEqual(surfaces.serviceWorker, ["public/sw.js"]);
+  assert.deepEqual(surfaces.authAndBilling, [
+    "src/features/auth/api/login.ts",
+    "src/features/billing/components/Plans.tsx",
+  ]);
+  assert.deepEqual(surfaces.headersAndRouting, ["vite.config.ts", "src/app/router.tsx"]);
+  assert.deepEqual(surfaces.dependencies, ["package.json", "pnpm-lock.yaml"]);
+  const allClassified = Object.values(surfaces).flat();
+  assert.ok(!allClassified.includes("src/features/todos/components/TodoList.tsx"));
+  assert.ok(!allClassified.some((file) => file.startsWith(".claude/")));
+});
+
+test("prepare-release preflight inventories a tagged range, source maps, lockfiles, and release stamping", (t) => {
+  const dir = makeTempDir(t, "organic-release-preflight-");
+  const git = (...args) => {
+    const run = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  const write = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content, "utf8");
+  };
+
+  git("init", "-q", "-b", "main");
+  write(".gitignore", "dist/\n");
+  write("package.json", '{ "name": "app", "private": true }\n');
+  write("package-lock.json", "{}\n");
+  write("src/features/todos/components/TodoList.tsx", "export const a = 1;\n");
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+
+  // No tag: full-tree inventory with a warning; no dist yet
+  const untagged = runReleasePreflight({ rootDir: dir });
+  assert.equal(untagged.range, null);
+  assert.equal(untagged.changedFileCount, 4);
+  assert.ok(untagged.warnings.some((w) => /No release tag found/.test(w)));
+  assert.ok(untagged.warnings.some((w) => /No build output/.test(w)));
+  assert.deepEqual(untagged.blockers, []);
+
+  git("tag", "v1.0.0");
+  write("src/features/auth/api/session.ts", "export const b = 2;\n");
+  write("package.json", '{ "name": "app", "private": true, "version": "1.1.0" }\n');
+  git("add", "-A");
+  git("commit", "-q", "-m", "release");
+  const head = git("rev-parse", "HEAD");
+
+  // Clean hidden-map build stamped with the SHA: no blockers, only the leftover .map warning
+  write("dist/index.html", `<meta name="release" content="${head.slice(0, 7)}">\n`);
+  write("dist/assets/index-abc123.js", "console.info(1);\n");
+  write("dist/assets/index-abc123.js.map", "{}\n");
+  const tagged = runReleasePreflight({ rootDir: dir });
+  assert.equal(tagged.range, "v1.0.0..HEAD");
+  assert.equal(tagged.commitCount, 1);
+  assert.equal(tagged.changedFileCount, 2);
+  assert.deepEqual(tagged.surfaces.authAndBilling, ["src/features/auth/api/session.ts"]);
+  assert.match(tagged.securityReview, /^required \(Auth & billing\)/);
+  assert.equal(tagged.build.releaseStamped, true);
+  assert.deepEqual(tagged.blockers, []);
+  assert.ok(tagged.warnings.some((w) => /\.map file\(s\)/.test(w)));
+  assert.ok(tagged.warnings.some((w) => /without a lockfile change/.test(w)));
+  assert.match(formatPreflightReport(tagged), /Auth & billing \(1\): src\/features\/auth\/api\/session\.ts/);
+
+  // Public source map reference and a second lockfile block; missing SHA warns
+  write("dist/index.html", "<!doctype html>\n");
+  write("dist/assets/index-abc123.js", "console.info(1);\n//# sourceMappingURL=index-abc123.js.map\n");
+  write("yarn.lock", "\n");
+  const blocked = runReleasePreflight({ rootDir: dir, range: "v1.0.0..HEAD" });
+  assert.equal(blocked.blockers.length, 2);
+  assert.ok(blocked.blockers.some((b) => /Multiple lockfiles/.test(b)));
+  assert.ok(blocked.blockers.some((b) => /sourceMappingURL/.test(b)));
+  assert.ok(blocked.warnings.some((w) => /HEAD commit SHA not found/.test(w)));
+  assert.ok(blocked.warnings.some((w) => /uncommitted change/.test(w)));
+
+  // CLI: exit 1 on blockers, 0 when clean, 2 on bad args or unknown refs
+  const scriptPath = path.join(REPO_ROOT, ".claude", "skills", "prepare-release", "scripts", "release-preflight.mjs");
+  const cli = (...args) => spawnSync(process.execPath, [scriptPath, "--root", dir, ...args], { encoding: "utf8" });
+  const failing = cli("--json");
+  assert.equal(failing.status, 1, failing.stderr);
+  assert.equal(JSON.parse(failing.stdout).blockers.length, 2);
+  fs.rmSync(path.join(dir, "yarn.lock"));
+  write("dist/assets/index-abc123.js", "console.info(1);\n");
+  const passing = cli("--range", "v1.0.0");
+  assert.equal(passing.status, 0, passing.stderr);
+  assert.match(passing.stdout, /Result: 0 blocking/);
+  assert.equal(cli("--nope").status, 2);
+  assert.equal(cli("--range", "v9.9.9").status, 2);
 });

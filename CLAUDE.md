@@ -32,6 +32,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/rules/base-ui.md` | `shared/ui`, `components/ui` wrappers | Base UI as default headless library (one per app), subpath imports, part anatomy, `render` composition, `data-open`/`data-starting-style` styling, `Dialog.Title`/`AlertDialog`, portal stacking & `CSPProvider` |
 | `.claude/rules/ui-copy.md` | JSX/TSX, HTML, i18n catalogs | No made-up stats/testimonials or placeholder copy, specific (non-generic) wording, verb + object labels & descriptive links, actionable status/error/empty copy, no decorative emoji |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Client secret & `VITE_*` safety, XSS prevention, URL validation, token storage, CSP/SRI, supply chain |
+| `.claude/rules/release-deployment.md` | `index.html`, Vite config, hosting configs, service workers, env config, CI workflows | `Cache-Control` per file type, SPA fallback with real asset/API 404s, build-time vs. runtime config, release ID, hidden source maps, rolling chunks & SW updates, rollback |
 | `.claude/rules/seo.md` | `index.html`, `robots.txt`, router, routes, pages, layouts, Vite config | Indexability gate/`noindex`, static vs. runtime metadata, single `<title>`, no hash routing, soft-404s, canonical, prerender escalation |
 | `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite config | Async waterfalls, bundle splitting & tree-shaking, Core Web Vitals (LCP/CLS/INP), list virtualization |
 | `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first assertions, accessible locators, `axe` checks, determinism & isolation (fresh `QueryClient`, store resets), no `.only`, test layering |
@@ -44,6 +45,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plans, generates (`scripts/create-slice.mjs`), wires, and tests a vertical-slice feature matching host repo conventions |
 | `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel with local verification on git-changed files (plus the viewport scan when given an app URL) |
 | `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Renders routes at 320/375/768/1280px with the target repo's local Playwright (`scripts/viewport-scan.mjs`; skips cleanly without it), reports overflow and small targets, and hands screenshots to `ui-ux-reviewer` |
+| `.claude/skills/prepare-release/SKILL.md` | `/prepare-release` | Pre-deploy GO/NO-GO gate: verification and dependency audit, release preflight (`scripts/release-preflight.mjs`: scope, high-risk surfaces, lockfiles, public source maps, release ID), cache/rewrite/config review, conditional `security-a11y-auditor`, rollback plan |
 
 ## Specialized Subagents
 
