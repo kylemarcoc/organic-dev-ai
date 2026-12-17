@@ -13,31 +13,31 @@ paths:
 
 # Error Handling, Resilience & Observability
 
-## Layered React Error Boundaries
-- Place React Error Boundaries at three levels: a **root boundary** for fatal crashes, **route boundaries** (`errorElement` / layout wrapper) so one broken page never kills app navigation, and **feature/widget boundaries** around independent panels.
-- Reset error boundaries automatically when route or entity identity changes (e.g., `resetKeys` or keyed boundary) and offer a clear retry or navigation fallback.
-- Never swallow render or lifecycle errors silently; surface actionable user feedback while logging diagnostic context.
+## Layered Error Boundaries
+- Place Error Boundaries at three levels: a **root** boundary for fatal crashes, **route** boundaries (`errorElement` or layout wrapper) so one broken page never kills navigation, and **feature/widget** boundaries around independent panels.
+- Reset boundaries when route or entity identity changes (`resetKeys` or a keyed boundary) and offer a retry or navigation fallback.
+- Never swallow render or lifecycle errors; show actionable feedback and log diagnostic context.
 
-## Complete 4-State Async UI
-- Every data-driven view must explicitly handle all four states:
-  1. **Loading**: CLS-safe skeleton or placeholder reserving layout dimensions.
-  2. **Empty**: Clear explanation and primary next action when results are legitimately empty.
-  3. **Error**: User-friendly message with a retry action (avoid raw stack traces or internal codes in UI).
-  4. **Populated**: The rendered data view.
+## 4-State Async UI
+Every data-driven view must handle all four states:
+1. **Loading**: CLS-safe skeleton or placeholder that reserves layout dimensions.
+2. **Empty**: why it is empty, plus the primary next action.
+3. **Error**: user-friendly message with retry (no raw stack traces or internal codes).
+4. **Populated**: the data view.
 
-## Centralized HTTP Client Resilience
-- Route HTTP requests through `shared/api/http.ts` rather than ad-hoc `fetch()` calls.
-- Always check `response.ok` before parsing `response.json()` (`fetch()` only rejects on network failures, not HTTP 4xx/5xx), and handle `204 No Content` and non-JSON error bodies (e.g., HTML `502` gateway responses) safely without throwing a `SyntaxError`.
-- Enforce explicit timeouts via `AbortSignal.timeout(...)` combined with caller cancellation (`AbortSignal.any(...)`).
-- Normalize failed HTTP responses into a typed `ApiError` carrying `status`, `code`, user-safe `message`, and `{ cause }`; do not auto-retry non-transient `4xx` client/validation errors (reserve retries for network errors and `5xx`/`429`).
-- Wrap `localStorage`/`sessionStorage` reads and writes in `try/catch` (for private-browsing/quota errors) and version stored payloads with schema validation.
+## HTTP Client Resilience
+- Route requests through `shared/api/http.ts`, not ad-hoc `fetch()`.
+- Check `response.ok` before `response.json()` (`fetch()` rejects only on network failure, not 4xx/5xx), and handle `204 No Content` and non-JSON error bodies (HTML `502` pages) without a `SyntaxError`.
+- Enforce timeouts with `AbortSignal.timeout(...)` combined with caller cancellation via `AbortSignal.any(...)`.
+- Normalize failures into a typed `ApiError` (`status`, `code`, user-safe `message`, `{ cause }`); never auto-retry non-transient 4xx (retry only network errors, `5xx`, and `429`).
+- Wrap `localStorage`/`sessionStorage` access in `try/catch` (private mode, quota) and version stored payloads with schema validation.
 
 ## Browser APIs, Uploads & Tab Lifecycle
-- Validate user file uploads client-side for size and MIME type as a UX guard (always re-validate server-side), revoke `URL.createObjectURL(...)` handles when done, and avoid `FileReader.readAsDataURL` for large binaries.
-- Avoid background polling when tabs are hidden (`refetchIntervalInBackground: false` in TanStack Query) and surface offline/network degradation clearly.
+- Validate uploads client-side for size and MIME type as a UX guard (always re-validate server-side), revoke `URL.createObjectURL(...)` handles when done, and avoid `FileReader.readAsDataURL` for large binaries.
+- Do not poll while the tab is hidden (`refetchIntervalInBackground: false`), and surface offline/network degradation clearly.
 
-## Global Errors, Telemetry & Production Logging
-- Wire top-level `error` / `unhandledrejection` reporting (or error-tracking SDK) in app bootstrap so uncaught async failures are observable, and report production Core Web Vitals (`web-vitals`) where supported.
-- Do not leave stray `console.log(...)` statements in production `src/` modules; use a structured logger or reserve `console.warn` / `console.error` for genuine runtime diagnostics.
-- Redact tokens, credentials, PII, raw form payloads, and sensitive URL query params (`?token=`, `?code=`, `?email=`) before logging or sending error/analytics telemetry.
-- Keep analytics fire-and-forget (never `await` telemetry before navigation or form submission) and degrade silently when ad-blockers block third-party scripts.
+## Global Errors & Telemetry
+- Report top-level `error`/`unhandledrejection` (or wire an error-tracking SDK) in bootstrap, and report production Core Web Vitals (`web-vitals`) where supported.
+- No stray `console.log(...)` in production `src/` modules; use a structured logger, or `console.warn`/`console.error` for genuine diagnostics.
+- Redact tokens, credentials, PII, raw form payloads, and sensitive query params (`?token=`, `?code=`, `?email=`) before logging or sending telemetry.
+- Keep analytics fire-and-forget (never `await` it before navigation or submit) and degrade silently when ad-blockers block it.

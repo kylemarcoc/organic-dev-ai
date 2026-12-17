@@ -7,34 +7,32 @@ paths:
 
 # Feature-Based Architecture
 
-## Scope & Brownfield Compatibility
-- Apply these boundaries in repositories using a feature-first layout (`src/app/`, `src/features/`, `src/shared/`).
-- In existing repositories with another established layout, match the host repository's structure unless asked to migrate.
+## Scope
+- Apply these boundaries in feature-first repos (`src/app/`, `src/features/`, `src/shared/`). In repos with another established layout, match it unless asked to migrate.
 
-## Unidirectional Dependency Flow
-- Enforce strict one-way dependencies: `shared` -> `features` -> `app`.
-- `src/shared/` may import only from `src/shared/` and external packages—never from `src/features/` or `src/app/`.
-- `src/features/<name>/` may import from within its own slice, `src/shared/`, and external packages—never from `src/app/`.
-- `src/app/` is the composition layer for root layouts, providers, routing, and wiring features together.
+## Dependency Direction
+- Dependencies flow one way: `shared` -> `features` -> `app`.
+- `src/shared/` imports only `src/shared/` and external packages, never `src/features/` or `src/app/`.
+- `src/features/<name>/` imports its own slice, `src/shared/`, and external packages, never `src/app/`.
+- `src/app/` is the composition layer: root layouts, providers, routing, and wiring features together.
 
-## Feature Isolation & Composition
-- Do not import directly across sibling features (`src/features/<A>/` -> `src/features/<B>/`).
-- Compose cooperating features at the `src/app/` level via props, callbacks, or route state rather than coupling their internals.
-- Promote a component, hook, schema, or helper from a feature into `src/shared/` only when genuinely reused by 2+ features (avoid speculative premature sharing).
+## Feature Isolation
+- Never import across sibling features (`src/features/<A>/` -> `src/features/<B>/`); compose cooperating features in `src/app/` via props, callbacks, or route state.
+- Promote a component, hook, schema, or helper to `src/shared/` only when 2+ features genuinely use it (no speculative sharing).
 
-## Intra-Slice File Roles & Internal Flow
-- Inside `src/features/<name>/`, keep dependencies one-way: `components/` -> `hooks/` -> `store/` -> `api/` -> `lib/` & `*.schemas.ts`.
-- **`api/`**: Place Zod boundary schemas (`*.schemas.ts`), `queryOptions()` factories (`*.queries.ts`), and typed mutations (`*.mutations.ts`). Never import from `components/`.
-- **`components/`**: Keep UI pure and accessible. Route data fetching through `api/` + TanStack Query instead of calling raw `fetch()` inside components.
-- **`hooks/` & `store/` (optional)**: Add only for non-trivial reusable `use*` logic or feature-scoped client UI state; keep JSX out of hooks and stores.
-- **`lib/` (optional) & `*.schemas.ts`**: Keep pure domain helpers and schemas free of `react` / `react-dom` imports so they stay framework-independent and fast to test.
-- Keep small slices minimal—do not scaffold empty `hooks/` or `lib/` folders or catch-all `types.ts` files.
+## Intra-Slice Roles
+- Inside `src/features/<name>/`, dependencies flow `components/` -> `hooks/` -> `store/` -> `api/` -> `lib/` & `*.schemas.ts`.
+- **`api/`**: Zod boundary schemas (`*.schemas.ts`), `queryOptions()` factories (`*.queries.ts`), typed mutations (`*.mutations.ts`); never imports `components/`.
+- **`components/`**: pure, accessible UI; fetch via `api/` + TanStack Query, never raw `fetch()`.
+- **`hooks/` & `store/` (optional)**: only for non-trivial reusable `use*` logic or feature-scoped client UI state; no JSX.
+- **`lib/` (optional) & `*.schemas.ts`**: pure domain helpers and schemas with no `react`/`react-dom` imports.
+- Keep small slices minimal: no empty `hooks/` or `lib/` folders, no catch-all `types.ts`.
 
-## Shared & App Folder Discipline
-- **`src/shared/`**: Limit to domain-agnostic infrastructure (`api/http`, `config/env`), reusable accessible primitives (`ui/`—no TanStack Query or domain concepts), and pure generic utilities (`lib/`—no `react`).
-- **`src/app/`**: Keep `App.tsx`, `providers.tsx`, `router.tsx`, and optional `routes/` shells thin—compose features without embedding domain logic or API definitions.
-- Avoid creating parallel top-level `src/components/`, `src/hooks/`, or `src/utils/` dumping grounds alongside `src/features/`.
+## Shared & App Discipline
+- **`src/shared/`**: domain-agnostic infrastructure (`api/http`, `config/env`), accessible primitives (`ui/`, no TanStack Query or domain concepts), and pure utilities (`lib/`, no `react`).
+- **`src/app/`**: keep `App.tsx`, `providers.tsx`, `router.tsx`, and optional `routes/` shells thin; no domain logic or API definitions.
+- No parallel top-level `src/components/`, `src/hooks/`, or `src/utils/` dumping grounds beside `src/features/`.
 
-## Module Boundaries Without Barrels
-- Enforce isolation through directory boundaries and import rules rather than broad `index.ts` wildcard re-exports (`export * from ...`).
-- Use direct named imports within a slice and from `src/shared/` or `src/app/` so tree-shaking stays effective and circular dependencies are avoided.
+## No Barrels
+- Enforce isolation with directory boundaries and import rules, not `index.ts` wildcard re-exports (`export * from ...`).
+- Use direct named imports within a slice and from `src/shared/` or `src/app/` so tree-shaking works and cycles are avoided.

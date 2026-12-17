@@ -165,11 +165,10 @@ export function buildSessionContext(projectRoot, options = {}) {
         : "no src/ directory";
 
   const lines = [
-    `Workspace snapshot (${pkg.name ?? path.basename(absRoot)}):`,
-    `- Package manager: ${pm}`,
-    `- Scripts: ${orderedScripts.length > 0 ? orderedScripts.join(", ") : "none"}`,
-    `- Stack: ${detectedStack.length > 0 ? detectedStack.join(", ") : "none detected"}`,
-    `- TypeScript config: ${tsconfigNote} | Layout: ${layoutNote}`,
+    `Workspace ${pkg.name ?? path.basename(absRoot)} (package manager: ${pm}; layout: ${layoutNote})`,
+    `Scripts: ${orderedScripts.length > 0 ? orderedScripts.join(", ") : "none"}`,
+    `Stack: ${detectedStack.length > 0 ? detectedStack.join(", ") : "none detected"}`,
+    `tsconfig: ${tsconfigNote}`,
   ];
 
   return lines.join("\n");

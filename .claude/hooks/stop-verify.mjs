@@ -160,14 +160,33 @@ function writeStopCache(cacheFile, targets) {
   }
 }
 
-function capLines(raw) {
+/**
+ * Caps diagnostic output at `MAX_DIAGNOSTIC_LINES`, drops ESLint's `✖ N problems` tally, and shows
+ * paths under `absRoot` relative to it.
+ * @param {string} raw
+ * @param {string} [absRoot]
+ * @returns {string}
+ */
+function capLines(raw, absRoot) {
+  const rootRe = absRoot ? projectRootPattern(absRoot) : null;
   const lines = raw
     .replace(/\r\n/g, "\n")
     .split("\n")
-    .map((l) => l.trimEnd())
-    .filter(Boolean);
+    .map((l) => (rootRe ? l.replace(rootRe, "") : l).trimEnd())
+    .filter((l) => l && !/^\s*✖ \d+ problems? \(/.test(l));
   if (lines.length <= MAX_DIAGNOSTIC_LINES) return lines.join("\n");
-  return `${lines.slice(0, MAX_DIAGNOSTIC_LINES).join("\n")}\n... (${lines.length - MAX_DIAGNOSTIC_LINES} more lines omitted)`;
+  return `${lines.slice(0, MAX_DIAGNOSTIC_LINES).join("\n")}\n+${lines.length - MAX_DIAGNOSTIC_LINES} more lines`;
+}
+
+/**
+ * Matches `absRoot` plus a trailing separator in either slash style (case-insensitive on Windows).
+ * @param {string} absRoot
+ * @returns {RegExp}
+ */
+function projectRootPattern(absRoot) {
+  const esc = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const variants = [...new Set([absRoot.replace(/\\/g, "/"), absRoot.replace(/\//g, "\\")])].map(esc);
+  return new RegExp(`(?:${variants.join("|")})[\\\\/]`, process.platform === "win32" ? "gi" : "g");
 }
 
 /**
@@ -324,7 +343,7 @@ export function evaluateStopVerification(projectRoot, options = {}) {
       const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
       const relTarget = path.relative(absRoot, inv.tsconfigPath ?? inv.cwd).replace(/\\/g, "/") || ".";
       return {
-        issue: `[tsc] Project typecheck failed for \`${relTarget}\`:\n${capLines(combined || `tsc exited with code ${run.status}.`)}`,
+        issue: `[tsc] Project typecheck failed for \`${relTarget}\`:\n${capLines(combined || `tsc exited with code ${run.status}.`, absRoot)}`,
       };
     });
   }
@@ -346,7 +365,7 @@ export function evaluateStopVerification(projectRoot, options = {}) {
       const combined = [run.stdout, run.stderr].filter(Boolean).join("\n").trim();
       const relCwd = path.relative(absRoot, batch.cwd).replace(/\\/g, "/") || ".";
       return {
-        issue: `[eslint] Lint errors remain in modified files under \`${relCwd}\`:\n${capLines(combined || "ESLint reported lint errors.")}`,
+        issue: `[eslint] Lint errors remain in modified files under \`${relCwd}\`:\n${capLines(combined || "ESLint reported lint errors.", absRoot)}`,
       };
     });
   }
@@ -410,7 +429,7 @@ async function main() {
 
   if (result.blocked) {
     process.stderr.write(
-      `Stop guardrail blocked completion — resolve these issues in modified files before finishing:\n\n${result.issues.map((i) => `- ${i}`).join("\n")}\n`,
+      `Stop blocked — fix these in modified files before finishing:\n${result.issues.map((i) => `- ${i}`).join("\n")}\n`,
     );
     process.exit(2);
   }

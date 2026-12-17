@@ -44,6 +44,8 @@ const ESLINT_CONFIG_FILES = [
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const MAX_DIAGNOSTIC_LINES = 25;
+/** Non-blocking diagnostics are capped harder than blocking ones; the rest collapse into a `+N more lines` line. */
+const MAX_WARNING_DIAGNOSTIC_LINES = 10;
 
 /**
  * Checks whether a file path should be checked by ESLint/TypeScript.
@@ -447,12 +449,14 @@ export function partitionTscDiagnostics(rawOutput, editedFilePath, tscCwd) {
  * @param {string} [editedFilePath]
  * @returns {string}
  */
-function formatDiagnostics(rawOutput, editedFilePath) {
+function formatDiagnostics(rawOutput, editedFilePath, options = {}) {
+  const maxLines = options.maxLines ?? MAX_DIAGNOSTIC_LINES;
+  const rootRe = options.projectRoot ? projectRootPattern(options.projectRoot) : null;
   const lines = rawOutput
     .replace(/\r\n/g, "\n")
     .split("\n")
-    .map((l) => l.trimEnd())
-    .filter((l) => l.length > 0);
+    .map((l) => (rootRe ? l.replace(rootRe, "") : l).trimEnd())
+    .filter((l) => l.length > 0 && !/^\s*✖ \d+ problems? \(/.test(l));
 
   if (lines.length === 0) {
     return "";
@@ -468,12 +472,23 @@ function formatDiagnostics(rawOutput, editedFilePath) {
     }
   }
 
-  if (ordered.length <= MAX_DIAGNOSTIC_LINES) {
+  if (ordered.length <= maxLines) {
     return ordered.join("\n");
   }
 
-  const omitted = ordered.length - MAX_DIAGNOSTIC_LINES;
-  return `${ordered.slice(0, MAX_DIAGNOSTIC_LINES).join("\n")}\n... (${omitted} more diagnostic lines omitted)`;
+  return `${ordered.slice(0, maxLines).join("\n")}\n+${ordered.length - maxLines} more lines`;
+}
+
+/**
+ * Matches `absRoot` plus a trailing separator in either slash style (case-insensitive on Windows),
+ * so diagnostics can show project-relative paths.
+ * @param {string} absRoot
+ * @returns {RegExp}
+ */
+function projectRootPattern(absRoot) {
+  const esc = (p) => p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const variants = [...new Set([absRoot.replace(/\\/g, "/"), absRoot.replace(/\//g, "\\")])].map(esc);
+  return new RegExp(`(?:${variants.join("|")})[\\\\/]`, process.platform === "win32" ? "gi" : "g");
 }
 
 /**
@@ -519,20 +534,20 @@ export function evaluateStaticAnalysis(filePath, options = {}) {
       } else if (run.status === 1) {
         result.blocking.push({
           tool: "eslint",
-          message: formatDiagnostics(combined || "ESLint reported lint errors.", absFile),
+          message: formatDiagnostics(combined || "ESLint reported lint errors.", absFile, { projectRoot }),
         });
       } else if (run.status === 0) {
         if (combined) {
           result.warnings.push({
             tool: "eslint",
-            message: formatDiagnostics(combined, absFile),
+            message: formatDiagnostics(combined, absFile, { projectRoot, maxLines: MAX_WARNING_DIAGNOSTIC_LINES }),
           });
         }
       } else {
         // ESLint exit code 2 (or other) signals config/internal error; fail open with context.
         result.warnings.push({
           tool: "eslint",
-          message: `ESLint exited with code ${run.status} (configuration or runtime error); fix local ESLint setup:\n${formatDiagnostics(combined)}`,
+          message: `ESLint exited with code ${run.status} (config or runtime error); fix the local ESLint setup:\n${formatDiagnostics(combined, undefined, { projectRoot, maxLines: MAX_WARNING_DIAGNOSTIC_LINES })}`,
         });
       }
     }
@@ -566,12 +581,12 @@ export function evaluateStaticAnalysis(filePath, options = {}) {
               : combined || `tsc exited with code ${run.status}.`;
           result.blocking.push({
             tool: "tsc",
-            message: formatDiagnostics(primaryRaw, absFile),
+            message: formatDiagnostics(primaryRaw, absFile, { projectRoot }),
           });
           if (partitioned.otherFileLines.length > 0) {
             result.warnings.push({
               tool: "tsc",
-              message: `Additional type errors in other files (will also be verified at Stop):\n${formatDiagnostics(partitioned.otherFileLines.join("\n"))}`,
+              message: `Type errors in other files (also enforced at Stop):\n${formatDiagnostics(partitioned.otherFileLines.join("\n"), undefined, { projectRoot, maxLines: MAX_WARNING_DIAGNOSTIC_LINES })}`,
             });
           }
         } else {
@@ -579,7 +594,7 @@ export function evaluateStaticAnalysis(filePath, options = {}) {
           // context mid-refactor so Claude can update callers before the Stop hook enforces them.
           result.warnings.push({
             tool: "tsc",
-            message: `Edited file passed typecheck, but downstream files currently have type errors (enforced before stopping):\n${formatDiagnostics(partitioned.otherFileLines.join("\n"))}`,
+            message: `Edited file typechecks; downstream files have type errors (enforced at Stop):\n${formatDiagnostics(partitioned.otherFileLines.join("\n"), undefined, { projectRoot, maxLines: MAX_WARNING_DIAGNOSTIC_LINES })}`,
           });
         }
       }
@@ -587,6 +602,18 @@ export function evaluateStaticAnalysis(filePath, options = {}) {
   }
 
   return result;
+}
+
+/**
+ * Shows `filePath` relative to `projectRoot` (forward slashes) when it lies inside it.
+ * @param {string} filePath
+ * @param {string} projectRoot
+ * @returns {string}
+ */
+function displayPath(filePath, projectRoot) {
+  const rel = path.relative(projectRoot, filePath);
+  const shown = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : filePath;
+  return shown.replace(/\\/g, "/");
 }
 
 function readStdin() {
@@ -637,25 +664,22 @@ async function main() {
   const absPath = path.isAbsolute(filePath) ? filePath : path.resolve(projectRoot, filePath);
   const { blocking, warnings } = evaluateStaticAnalysis(absPath, { projectRoot });
 
+  const shownPath = displayPath(absPath, projectRoot);
   if (blocking.length > 0) {
-    const sections = blocking.map(
-      (b) => `[${b.tool}] Static analysis failed:\n${b.message}`,
-    );
-    const warnFooter =
-      warnings.length > 0
-        ? `\n\nAdditional static-analysis warnings:\n${warnings.map((w) => `[${w.tool}] ${w.message}`).join("\n")}`
-        : "";
-    process.stderr.write(
-      `Static-analysis guardrail blocked edit to ${filePath}:\n\n${sections.join("\n\n")}${warnFooter}\n\nFix the lint/type errors above before continuing.\n`,
-    );
+    const sections = [
+      `Static analysis BLOCK (fix required): ${shownPath}`,
+      ...blocking.map((b) => `[${b.tool}]\n${b.message}`),
+      ...(warnings.length > 0 ? ["Warnings:", ...warnings.map((w) => `[${w.tool}] ${w.message}`)] : []),
+    ];
+    process.stderr.write(`${sections.join("\n")}\n`);
     process.exit(2);
   }
 
   if (warnings.length > 0) {
     const context = [
-      `Static-analysis guardrail warnings for ${filePath}:`,
+      `Static analysis warnings: ${shownPath}`,
       ...warnings.map((w) => `[${w.tool}]\n${w.message}`),
-    ].join("\n\n");
+    ].join("\n");
 
     process.stdout.write(
       JSON.stringify({

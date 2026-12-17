@@ -7,7 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
-import { evaluatePostEdit } from "../.claude/hooks/post-edit-guard.mjs";
+import { evaluatePostEdit, formatFindings, MAX_WARNINGS_SHOWN } from "../.claude/hooks/post-edit-guard.mjs";
 import {
   evaluateStaticAnalysis,
   isAnalyzableFile,
@@ -1613,6 +1613,8 @@ test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalC
   });
   assert.equal(blockRun.status, 2);
   assert.match(blockRun.stderr, /no-ts-ignore/);
+  // Each finding carries tag, rule id, source rule, file:line, problem, and fix on one line.
+  assert.match(blockRun.stderr, /^- \[BLOCK\]\[no-ts-ignore \| typescript-javascript\.md\] \S*bad\.ts:1: .+ Fix: .+$/m);
 
   const warnFile = path.join(dir, "warn.ts");
   fs.writeFileSync(warnFile, "export const x: any = 1;\n", "utf8");
@@ -1624,6 +1626,10 @@ test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalC
   const parsed = JSON.parse(warnRun.stdout);
   assert.equal(parsed.hookSpecificOutput.hookEventName, "PostToolUse");
   assert.match(parsed.hookSpecificOutput.additionalContext, /no-explicit-any/);
+  assert.match(
+    parsed.hookSpecificOutput.additionalContext,
+    /^- \[WARN\]\[no-explicit-any \| typescript-javascript\.md\] \S*warn\.ts:1: .+ Fix: .+$/m,
+  );
 
   const cleanFile = path.join(dir, "clean.ts");
   fs.writeFileSync(cleanFile, "export const count: number = 42;\n", "utf8");
@@ -1634,6 +1640,76 @@ test("post-edit-guard CLI returns exit 2 on Tier 1 and exit 0 + JSON additionalC
   assert.equal(cleanRun.status, 0);
   assert.equal(cleanRun.stdout, "");
   assert.equal(cleanRun.stderr, "");
+});
+
+test("post-edit-guard output groups repeated findings, caps warnings with a +N more line, and shows project-relative paths", (t) => {
+  const finding = (ruleId, line, message = `${ruleId} problem.`) => ({
+    ruleId,
+    sourceRule: "react-vite.md",
+    line,
+    message,
+    remediation: `Fix ${ruleId}.`,
+  });
+  const root = path.join(os.tmpdir(), "organic-fmt-root");
+  const file = path.join(root, "src", "features", "x", "Widget.tsx");
+  const warnings = [
+    finding("rule-b", 9),
+    finding("rule-b", 15),
+    ...Array.from({ length: MAX_WARNINGS_SHOWN + 2 }, (_, i) => finding(`rule-${i}`, 20 + i)),
+  ];
+  const out = formatFindings(file, [finding("rule-block", 3)], warnings, { projectRoot: root });
+  const lines = out.split("\n");
+
+  assert.equal(lines[0], "Guardrail BLOCK (fix required):");
+  assert.equal(lines[1], "- [BLOCK][rule-block | react-vite.md] src/features/x/Widget.tsx:3: rule-block problem. Fix: Fix rule-block.");
+  assert.equal(lines[2], "Guardrail warnings (review):");
+  const shown = lines.filter((l) => l.startsWith("- [WARN]"));
+  assert.equal(shown.length, MAX_WARNINGS_SHOWN);
+  // Identical findings collapse into one entry listing every line.
+  assert.equal(shown[0], "- [WARN][rule-b | react-vite.md] src/features/x/Widget.tsx:9,15: rule-b problem. Fix: Fix rule-b.");
+  for (const l of shown) assert.match(l, /^- \[WARN\]\[[\w-]+ \| [\w-]+\.md\] src\/features\/x\/Widget\.tsx:[\d,]+: .+ Fix: .+$/);
+  // Groups past the cap become rule-id:line refs on one summary line.
+  assert.equal(lines.at(-1), `+3 more: rule-${MAX_WARNINGS_SHOWN - 1}:${20 + MAX_WARNINGS_SHOWN - 1}, rule-${MAX_WARNINGS_SHOWN}:${20 + MAX_WARNINGS_SHOWN}, rule-${MAX_WARNINGS_SHOWN + 1}:${20 + MAX_WARNINGS_SHOWN + 1}`);
+  assert.equal(lines.length, 3 + MAX_WARNINGS_SHOWN + 1);
+
+  // Outside the project root the path stays absolute; at or under the cap there is no summary line.
+  const outside = formatFindings(file, [], [finding("rule-a", 1)], { projectRoot: path.join(os.tmpdir(), "elsewhere") });
+  assert.ok(outside.includes(`${file.replace(/\\/g, "/")}:1:`));
+  assert.doesNotMatch(outside, /^\+\d+ more/m);
+
+  // CLI: a file with many Tier 2 findings still exits 0 and injects a capped list.
+  const dir = makeTempDir(t, "organic-post-cap-");
+  const widget = path.join(dir, "src", "features", "x", "Widget.tsx");
+  fs.mkdirSync(path.dirname(widget), { recursive: true });
+  fs.writeFileSync(
+    widget,
+    [
+      "export function Widget({ items, count }: { items: any[]; count: number }) {",
+      "  console.log(count);",
+      "  return (",
+      '    <div className="h-screen transition-all" onClick={() => {}}>',
+      "      {count && <span>{count}</span>}",
+      '      <img src="/x.png" />',
+      "      <button onClick={() => {}}>Save</button>",
+      '      <a href="/about">About</a>',
+      "      {items.map((it, i) => <p key={i}>{it}</p>)}",
+      '      <p className="z-[9999] w-[1200px]">Lorem ipsum dolor sit amet</p>',
+      "    </div>",
+      "  );",
+      "}",
+      "",
+    ].join("\n"),
+    "utf8",
+  );
+  const run = runHookCli(POST_HOOK_PATH, { tool_name: "Edit", tool_input: { file_path: widget } }, { CLAUDE_PROJECT_DIR: dir });
+  assert.equal(run.status, 0);
+  const ctx = JSON.parse(run.stdout).hookSpecificOutput.additionalContext;
+  const ctxLines = ctx.split("\n");
+  assert.equal(ctxLines[0], "Guardrail warnings (review):");
+  assert.equal(ctxLines.filter((l) => l.startsWith("- [WARN]")).length, MAX_WARNINGS_SHOWN);
+  assert.match(ctxLines.at(-1), /^\+\d+ more: [\w-]+:[\d,]+(?:, [\w-]+:[\d,]+)*$/);
+  assert.match(ctx, /\] src\/features\/x\/Widget\.tsx:\d/);
+  assert.ok(!ctx.includes(dir), "project-relative paths only");
 });
 
 // ============================================================================
@@ -2402,6 +2478,40 @@ test("post-edit-guard enforces extended React 19, TanStack v5, Router v8, A11y, 
   assert.equal(cleanPkgRes.warnings.length, 0);
 });
 
+test("post-edit-typecheck-lint caps ESLint warnings, drops the problem tally, and shows project-relative paths", (t) => {
+  const repoDir = makeTempDir(t, "organic-lint-cap-");
+  const srcDir = path.join(repoDir, "src");
+  const eslintBinDir = path.join(repoDir, "node_modules", "eslint", "bin");
+  fs.mkdirSync(srcDir, { recursive: true });
+  fs.mkdirSync(eslintBinDir, { recursive: true });
+  fs.writeFileSync(path.join(repoDir, "eslint.config.mjs"), "export default [];\n", "utf8");
+  const targetFile = path.join(srcDir, "Widget.tsx");
+  fs.writeFileSync(targetFile, "export const Widget = () => <div />;\n", "utf8");
+  const stylish = [
+    targetFile,
+    ...Array.from({ length: 14 }, (_, i) => `  ${i + 1}:1  warning  Problem ${i + 1}  demo/rule-${i + 1}`),
+    "",
+    "✖ 14 problems (0 errors, 14 warnings)",
+  ].join("\n");
+  fs.writeFileSync(path.join(eslintBinDir, "eslint.js"), `console.log(${JSON.stringify(stylish)}); process.exit(0);\n`, "utf8");
+
+  const run = runHookCli(
+    STATIC_HOOK_PATH,
+    { tool_name: "Edit", tool_input: { file_path: targetFile } },
+    { CLAUDE_PROJECT_DIR: repoDir, GUARDRAIL_SKIP_TYPECHECK: "1" },
+  );
+  assert.equal(run.status, 0);
+  const ctx = JSON.parse(run.stdout).hookSpecificOutput.additionalContext;
+  const lines = ctx.split("\n");
+  assert.equal(lines[0], "Static analysis warnings: src/Widget.tsx");
+  assert.equal(lines[1], "[eslint]");
+  assert.equal(lines[2].replace(/\\/g, "/"), "src/Widget.tsx"); // ESLint prints native separators
+  // 10 diagnostic lines shown (file header + 9 warnings), the remaining 5 summarized.
+  assert.equal(lines.filter((l) => /demo\/rule-\d+$/.test(l)).length, 9);
+  assert.equal(lines.at(-1), "+5 more lines");
+  assert.doesNotMatch(ctx, /problems \(/);
+});
+
 test("post-edit-typecheck-lint partitions edited-file vs cross-file tsc errors mid-refactor", (t) => {
   const repoDir = makeTempDir(t, "organic-tsc-part-");
   const srcDir = path.join(repoDir, "src");
@@ -2436,8 +2546,8 @@ test("post-edit-typecheck-lint partitions edited-file vs cross-file tsc errors m
   assert.equal(cliRun.status, 0);
   const payload = JSON.parse(cliRun.stdout);
   assert.equal(payload.hookSpecificOutput.hookEventName, "PostToolUse");
-  assert.match(payload.hookSpecificOutput.additionalContext, /downstream files currently have type errors/);
-  assert.match(payload.hookSpecificOutput.additionalContext, /TS2339/);
+  assert.match(payload.hookSpecificOutput.additionalContext, /^Static analysis warnings: src\/types\.ts\n\[tsc\]\n/);
+  assert.match(payload.hookSpecificOutput.additionalContext, /src\/Consumer\.tsx\(12,5\): error TS2339/);
 });
 
 test("stop-verify blocks leftover Tier 1 issues and cross-file tsc errors while respecting stop_hook_active", (t) => {
@@ -4140,7 +4250,7 @@ test("session-context emits a compact workspace snapshot on SessionStart and res
   const ctx = buildSessionContext(appDir, { env: {} });
   assert.ok(ctx);
   assert.match(ctx, /demo-react-app/);
-  assert.match(ctx, /Package manager: pnpm/);
+  assert.match(ctx.split("\n")[0], /^Workspace demo-react-app \(.*\bpnpm\b.*\)$/);
   assert.match(ctx, /react@\^19\.1\.0/);
   assert.match(ctx, /solution-style \(\.\/tsconfig\.app\.json\)/);
   assert.match(ctx, /src\/features\/, src\/shared\//);

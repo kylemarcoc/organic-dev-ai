@@ -3441,27 +3441,61 @@ export function evaluatePostEdit(filePath, content) {
   return { skipped: false, blocking, warnings };
 }
 
-function formatFindings(filePath, blocking, warnings) {
-  const sections = [];
+/** Most Tier 2 finding groups shown in full per edit; the rest collapse into one `+N more` line. */
+export const MAX_WARNINGS_SHOWN = 8;
+
+/**
+ * Shows `filePath` relative to `projectRoot` (forward slashes) when it lies inside it.
+ * @param {string} filePath
+ * @param {string} [projectRoot]
+ * @returns {string}
+ */
+export function displayPath(filePath, projectRoot = process.env.CLAUDE_PROJECT_DIR || process.cwd()) {
+  const rel = path.relative(projectRoot, filePath);
+  const shown = rel && !rel.startsWith("..") && !path.isAbsolute(rel) ? rel : filePath;
+  return shown.replace(/\\/g, "/");
+}
+
+/** Merges findings that share rule id, message, and fix into one entry listing every line, ordered by first line. */
+function groupFindings(findings) {
+  const groups = new Map();
+  for (const f of findings) {
+    const key = `${f.ruleId}\u0000${f.message}\u0000${f.remediation}`;
+    const group = groups.get(key);
+    if (group) group.lines.push(f.line);
+    else groups.set(key, { ...f, lines: [f.line] });
+  }
+  return [...groups.values()].sort((a, b) => a.lines[0] - b.lines[0]);
+}
+
+/**
+ * Formats findings as `- [TAG][rule-id | source.md] file:line[,line]: problem Fix: fix`.
+ * Every blocking finding is listed; warnings beyond `maxWarnings` groups become a `+N more` line of `rule-id:line` refs.
+ * @param {string} filePath
+ * @param {Array<{ruleId: string, sourceRule: string, line: number, message: string, remediation: string}>} blocking
+ * @param {Array<{ruleId: string, sourceRule: string, line: number, message: string, remediation: string}>} warnings
+ * @param {{ projectRoot?: string, maxWarnings?: number }} [options]
+ * @returns {string}
+ */
+export function formatFindings(filePath, blocking, warnings, options = {}) {
+  const file = displayPath(filePath, options.projectRoot);
+  const maxWarnings = options.maxWarnings ?? MAX_WARNINGS_SHOWN;
+  const entry = (tag, f) =>
+    `- [${tag}][${f.ruleId} | ${f.sourceRule}] ${file}:${f.lines.join(",")}: ${f.message} Fix: ${f.remediation}`;
+  const out = [];
   if (blocking.length > 0) {
-    sections.push(
-      `Blocking guardrail violations in ${filePath} (fix required):`,
-      ...blocking.map(
-        (f) =>
-          `- [BLOCK][${f.ruleId} | ${f.sourceRule}] line ${f.line}: ${f.message} Fix: ${f.remediation}`,
-      ),
-    );
+    out.push("Guardrail BLOCK (fix required):", ...groupFindings(blocking).map((f) => entry("BLOCK", f)));
   }
   if (warnings.length > 0) {
-    sections.push(
-      `Guardrail warnings in ${filePath} (review & address):`,
-      ...warnings.map(
-        (f) =>
-          `- [WARN][${f.ruleId} | ${f.sourceRule}] line ${f.line}: ${f.message} Fix: ${f.remediation}`,
-      ),
-    );
+    const groups = groupFindings(warnings);
+    out.push("Guardrail warnings (review):", ...groups.slice(0, maxWarnings).map((f) => entry("WARN", f)));
+    const rest = groups.slice(maxWarnings);
+    if (rest.length > 0) {
+      const count = rest.reduce((n, f) => n + f.lines.length, 0);
+      out.push(`+${count} more: ${rest.map((f) => `${f.ruleId}:${f.lines.join(",")}`).join(", ")}`);
+    }
   }
-  return sections.join("\n");
+  return out.join("\n");
 }
 
 async function readStdin() {

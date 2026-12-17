@@ -12,24 +12,24 @@ paths:
 # TypeScript & JavaScript
 
 ## Type Safety
-- Treat TypeScript `strict: true` as the baseline; do not weaken `tsconfig` compiler options to silence errors.
-- Keep code compatible with `erasableSyntaxOnly: true` (avoid TypeScript `enum`, `namespace`, and constructor parameter properties; prefer `as const` objects and string literal unions).
-- Avoid `any`. Use `unknown` and narrow with type guards, discriminated unions, or schema validation.
-- Avoid non-null assertions (`!`), `@ts-ignore`, `@ts-nocheck`, and unsafe `as` casts. If an escape hatch is unavoidable, use `@ts-expect-error` with an explanation of the invariant.
-- Use `import type` for type-only imports so runtime bundles stay clean.
+- Treat `strict: true` as the baseline; never weaken `tsconfig` options to silence errors.
+- Stay compatible with `erasableSyntaxOnly: true`: no `enum`, `namespace`, or constructor parameter properties; use `as const` objects and string literal unions.
+- Avoid `any`; use `unknown` and narrow with type guards, discriminated unions, or schema validation.
+- Avoid non-null assertions (`!`), `@ts-ignore`, `@ts-nocheck`, and unsafe `as` casts. If an escape hatch is unavoidable, use `@ts-expect-error` explaining the invariant.
+- Use `import type` for type-only imports.
 
 ## Runtime Boundaries
-- TypeScript types disappear at runtime. Validate all untrusted inputs—API responses, URL params, `JSON.parse`, `localStorage`, and environment variables—at the boundary before trusting their shape.
-- Model multi-state flows (loading/error/ready, result types) with discriminated unions rather than bags of optional booleans.
-- Format dates, times, numbers, and plurals with explicit `Intl.DateTimeFormat`, `Intl.NumberFormat`, and `Intl.PluralRules` / ICU messages; avoid `new Date("YYYY-MM-DD")` and `toISOString().slice(0, 10)` local-vs-UTC off-by-one bugs, compute currency in integer minor units, and avoid concatenating translated UI string fragments.
+- Types vanish at runtime: validate untrusted input (API responses, URL params, `JSON.parse`, `localStorage`, env vars) at the boundary before trusting its shape.
+- Model multi-state flows (loading/error/ready, result types) as discriminated unions, not bags of optional booleans.
+- Format dates, times, numbers, and plurals with explicit `Intl.DateTimeFormat`, `Intl.NumberFormat`, and `Intl.PluralRules`/ICU messages; avoid `new Date("YYYY-MM-DD")` and `toISOString().slice(0, 10)` local-vs-UTC off-by-one bugs, compute currency in integer minor units, and never concatenate translated UI string fragments.
 
 ## Immutability & Module Hygiene
-- Default to `const` and pure transformations; never mutate function parameters or shared state in place.
-- Avoid circular runtime module dependencies; extract shared code into a lower-level module (`lib/` or `src/shared/`) or use `import type` for mutual type references.
-- Never import or call deprecated APIs, packages, or legacy internal modules; replace `@deprecated` symbols with their current equivalents and enforce bans via `@typescript-eslint/no-deprecated` and `no-restricted-imports`.
+- Default to `const` and pure transformations; never mutate parameters or shared state in place.
+- Avoid circular runtime imports; extract shared code into a lower-level module (`lib/` or `src/shared/`) or use `import type` for mutual type references.
+- Never use deprecated APIs, packages, or legacy internal modules; replace `@deprecated` symbols with current equivalents and enforce bans with `@typescript-eslint/no-deprecated` and `no-restricted-imports`.
 
-## Async & Error Handling
-- Always handle rejected promises (`try/catch` or caller propagation); never leave floating promises.
-- Propagate `AbortSignal` through cancellable async work (`fetch`, listeners, long tasks) and handle `AbortError` cleanly without treating cancellation as a user-facing crash.
-- Throw `Error` instances (preserving context via `{ cause }`), never raw strings or plain objects.
-- Never swallow errors in empty `catch` blocks; either recover intentionally, log/surface appropriately, or rethrow.
+## Async & Errors
+- Handle every rejected promise (`try/catch` or caller propagation); no floating promises.
+- Propagate `AbortSignal` through cancellable work (`fetch`, listeners, long tasks) and treat `AbortError` as cancellation, not a user-facing crash.
+- Throw `Error` instances (context via `{ cause }`), never raw strings or plain objects.
+- Never leave an empty `catch`; recover intentionally, log/surface appropriately, or rethrow.

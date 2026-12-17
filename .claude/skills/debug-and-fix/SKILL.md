@@ -1,21 +1,17 @@
 ---
 name: debug-and-fix
-description: >-
-  Reproduce, isolate, fix, and regression-test a bug, flaky test, or runtime failure in a React +
-  Vite + TypeScript app, with a hard reproduction gate before any production edit and a fixed-format
-  closing report. Use when the user reports broken behavior, a failing or flaky test, a console or
-  build error, or a regression.
+description: Reproduce-first fix, with a regression test, for a bug, flaky test, or runtime failure in a React + Vite + TypeScript app. Use when the user reports broken behavior, a failing or flaky test, a console or build error, or a regression.
 argument-hint: "<bug description, error message, or failing test>"
 ---
 
 # Debug and Fix
 
-Fix the root cause of `$ARGUMENTS`, prove it with a test that failed before the fix and passes after, and report what was verified. The rules being applied live in `.claude/rules/testing.md`, `.claude/rules/error-handling.md`, and the domain rules for the touched files; this skill owns only the procedure.
+Fix the root cause of `$ARGUMENTS`, prove it with a test that fails before the fix and passes after, and report what was verified. Rules applied: `.claude/rules/testing.md`, `.claude/rules/error-handling.md`, and the domain rules for touched files; this skill owns only the procedure.
 
 ## 1. Capture the Evidence
 
-1. Record the observed facts before forming a theory: exact error text and stack trace, the failing command, route, or test, the steps that trigger it, and the runtime and package versions involved (`package.json`, lockfile).
-2. Check what changed recently near the failure (`git log -n 20 --oneline -- <paths>`, `git diff`), and note any uncommitted work so the fix does not mix with it.
+1. Record facts before theorizing: exact error text and stack trace; the failing command, route, or test; the triggering steps; runtime and package versions (`package.json`, lockfile).
+2. Check recent changes near the failure (`git log -n 20 --oneline -- <paths>`, `git diff`), and note uncommitted work so the fix does not mix with it.
 3. Keep facts and hypotheses in separate lists. A hypothesis becomes a fact only once a command or test demonstrates it.
 
 ## 2. Reproduce (Hard Gate)
@@ -25,10 +21,10 @@ Fix the root cause of `$ARGUMENTS`, prove it with a test that failed before the 
 1. Write the smallest automated reproduction that fails for the reported reason:
    - Logic, hooks, or components: a focused Vitest / React Testing Library test next to the code, using accessible queries and the shared test setup (fresh `QueryClient`, store resets, MSW handlers).
    - Cross-route or browser-only behavior: a Playwright spec, or a short script run against the dev server.
-   - Build, type, or lint failures: the exact `package.json` script that fails is the reproduction.
-2. Run it and confirm it fails with the reported symptom, not an unrelated setup error. Record the command and the failing output as `REPRODUCED`.
-3. For flaky tests, run the test repeatedly (Vitest's per-test `{ repeats: <n> }` option or a shell loop over `npx vitest run <file>`, or Playwright `--repeat-each=<n>`) and isolate the cause: shared state between tests, real timers, unawaited promises, unmocked network, or order dependence.
-4. If reproduction is genuinely impossible locally (production-only data, external outage, missing telemetry), stop and report `BLOCKED`: explain why, and propose the narrowest instrumentation or evidence that would let it be reproduced. Continue only if the user explicitly approves fixing without a reproduction.
+   - Build, type, or lint failures: the failing `package.json` script is the reproduction.
+2. Run it and confirm it fails with the reported symptom, not an unrelated setup error. Record the command and failing output as `REPRODUCED`.
+3. For flaky tests, run the test repeatedly (Vitest's per-test `{ repeats: <n> }`, a shell loop over `npx vitest run <file>`, or Playwright `--repeat-each=<n>`) and isolate the cause: shared state between tests, real timers, unawaited promises, unmocked network, or order dependence.
+4. If local reproduction is genuinely impossible (production-only data, external outage, missing telemetry), stop and report `BLOCKED`: explain why and propose the narrowest instrumentation or evidence that would allow reproduction. Continue only if the user explicitly approves fixing without a reproduction.
 
 ## 3. Isolate the Root Cause
 
@@ -38,13 +34,13 @@ Fix the root cause of `$ARGUMENTS`, prove it with a test that failed before the 
 
 ## 4. Fix Minimally and Lock In the Regression Test
 
-1. Make the smallest change that restores the invariant, following the rules for the touched files. Do not refactor unrelated code in the same change.
-2. Keep the reproduction as a permanent regression test with a behavior-first name, and confirm it now passes. If the fix is in a file the test does not import, confirm the test still fails when the fix is reverted.
-3. Check the blast radius: search for other callers of anything whose signature or behavior changed, and run `typecheck` to catch type fallout.
+1. Make the smallest change that restores the invariant, following the rules for touched files; do not refactor unrelated code in the same change.
+2. Keep the reproduction as a permanent regression test with a behavior-first name and confirm it passes. If the fix is in a file the test does not import, confirm the test still fails with the fix reverted.
+3. Check the blast radius: search for callers of anything whose signature or behavior changed, and run `typecheck`.
 
 ## 5. Verify
 
-1. Run the regression test, then the nearby test files, then the project's `typecheck`, `lint`, and unit test scripts (from `package.json`). Run `build` and the relevant Playwright spec when the fix touches routing, shared code, config, or bundling.
+1. Run the regression test, then nearby test files, then the project's `typecheck`, `lint`, and unit test scripts (from `package.json`). Run `build` and the relevant Playwright spec when the fix touches routing, shared code, config, or bundling.
 2. If the fix touches shared code (`src/shared/`, `src/app/`), async, state, or error-handling boundaries, or two or more files, run the read-only subagents in parallel on the changed files: `test-reviewer` on the regression test and `react-reviewer` on the fix. Resolve every Blocking finding. Otherwise record `review: skipped (isolated single-file fix)`.
 3. Remove temporary probes, logs, and scratch scripts, and check `git status` for stray files.
 

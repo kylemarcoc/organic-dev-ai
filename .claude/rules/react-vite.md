@@ -3,37 +3,35 @@ paths:
   - "**/*.tsx"
   - "**/*.jsx"
   - "**/use*.ts"
-  - "vite.config.*"
-  - "index.html"
 ---
 
 # React 19 & Vite
 
-## React 19 Modernization
-- Pass `ref` directly as a regular prop in function components instead of wrapping with `forwardRef`.
+## React 19 APIs
+- Pass `ref` as a regular prop in function components; do not wrap with `forwardRef`.
 - Never use APIs removed in React 19: `ReactDOM.render`, `ReactDOM.hydrate`, `findDOMNode`, string refs (`ref="name"`), or `defaultProps`/`propTypes` on function components.
-- Type component props directly on the function signature instead of `React.FC`.
-- Use React 19 Actions (`useActionState`, `useOptimistic`, `useFormStatus`) cleanly for simple async transitions while keeping complex validated forms on React Hook Form + Zod; remember `<form action={fn}>` auto-resets uncontrolled inputs and `useFormStatus()` only reads status from a parent `<form>` (never the component rendering `<form>`).
-- Never pass an uncached promise created during render (`use(fetch(...))` or `use(new Promise(...))`) into React 19 `use()`—create/cache the promise outside render (loader, TanStack Query, event handler) and pair with `<Suspense>` + Error Boundary.
+- Type props on the function signature, not with `React.FC`.
+- Use Actions (`useActionState`, `useOptimistic`, `useFormStatus`) for simple async transitions; keep complex validated forms on React Hook Form + Zod. `<form action={fn}>` auto-resets uncontrolled inputs, and `useFormStatus()` reads only a parent `<form>` (never one the same component renders).
+- Never pass a promise created during render (`use(fetch(...))`, `use(new Promise(...))`) to `use()`; create or cache it outside render (loader, TanStack Query, event handler) and pair it with `<Suspense>` + an Error Boundary.
 
-## Component Purity & Render Safety
-- Keep render functions pure: never mutate props, hook arguments, values passed into JSX, or external state (use `.toSorted()`/`.toReversed()`/copies instead of in-place `.sort()`/`.push()`), trigger fetches, or read/write `ref.current` during render (preserves StrictMode & React Compiler safety).
-- Declare components and `React.lazy(...)` exclusively at module scope—never inside another component body (causes full subtree unmount/remount on every render).
-- Keep components focused and small. Extract reusable stateful logic into custom hooks (`use*`) and pure domain/formatting logic into plain `.ts` helpers.
-- Derive values during render (or memoize only when measurably expensive) instead of duplicating state and syncing it via `useEffect`.
+## Pure Render
+- Keep render pure: never mutate props, hook arguments, values passed to JSX, or external state (use `.toSorted()`/`.toReversed()`/copies, not in-place `.sort()`/`.push()`), start fetches, or read/write `ref.current` during render (StrictMode and React Compiler safety).
+- Declare components and `React.lazy(...)` only at module scope, never inside a component body (it remounts the subtree every render).
+- Keep components small; extract reusable stateful logic into `use*` hooks and pure domain/formatting logic into plain `.ts` helpers.
+- Derive values during render (memoization policy: `performance.md`) instead of duplicating state and syncing it in `useEffect`.
 
 ## Effects & Lifecycle
-- Use `useEffect` strictly to synchronize with external systems (DOM APIs, subscriptions, timers, network requests), never for user-event responses or state derivation.
-- Always supply an intentional dependency array (avoid bare `useEffect(() => { ... })` running on every render) and return a cleanup function for subscriptions, listeners, timers (`setTimeout`/`setInterval`/`requestAnimationFrame`), observers, `Worker`/`BroadcastChannel`/`WebSocket`, and `AbortController` requests.
-- Keep hook dependency arrays honest; fix the underlying structure instead of disabling `react-hooks/*` rules.
+- Use `useEffect` only to sync with external systems (DOM APIs, subscriptions, timers, network), never to respond to user events or derive state.
+- Always pass an intentional dependency array, and return cleanup for subscriptions, listeners, timers (`setTimeout`/`setInterval`/`requestAnimationFrame`), observers, `Worker`/`BroadcastChannel`/`WebSocket`, and `AbortController` requests.
+- Keep dependency arrays honest; fix the structure instead of disabling `react-hooks/*` rules.
 
 ## State, Keys, JSX & Context
-- Keep state as local as possible; lift it only when multiple siblings must share it, and memoize or split Context values rather than passing fresh inline objects (`value={{ ... }}`) on every render; keep providers narrowly scoped and separate fast-changing values from stable callbacks.
-- Use stable, unique IDs for list `key` props—never array indices for lists that can reorder, filter, or mutate.
-- Guard numeric conditionals explicitly (`count > 0 ? <Badge /> : null`) instead of `{count && <Badge />}` which leaks `0` into the DOM.
-- Guard standalone mutating action buttons (Pay, Delete, Create) against double-clicks with `isPending` / disabled state—not just form submit buttons.
-- Define explicit prop types; avoid blind `{...props}` spreading on custom components unless building a thin DOM primitive wrapper. Follow `.claude/rules/accessibility.md` for semantic controls and focus discipline.
+- Keep state local; lift it only when siblings must share it. Memoize or split Context values instead of inline `value={{ ... }}`, scope providers narrowly, and separate fast-changing values from stable callbacks.
+- Use stable unique IDs for `key`, never array indices for lists that can reorder, filter, or mutate.
+- Guard numeric conditionals (`count > 0 ? <Badge /> : null`); `{count && <Badge />}` renders `0`.
+- Guard standalone mutating buttons (Pay, Delete, Create) against double-clicks with `isPending`/disabled state, not just form submit buttons.
+- Declare explicit prop types; avoid blind `{...props}` spreading except in thin DOM primitive wrappers. Semantic controls and focus: `accessibility.md`.
 
 ## Vite Hygiene
-- Access client config exclusively via `import.meta.env.VITE_*` (never `process.env.*` in browser `src/` code), type keys in `src/vite-env.d.ts`, and validate required values at startup.
-- Handle `vite:preloadError` so users on stale tabs recover gracefully from redeployed lazy chunks.
+- Read client config only via `import.meta.env.VITE_*` (never `process.env.*` in browser `src/`), type keys in `src/vite-env.d.ts`, and validate required values at startup.
+- Handle `vite:preloadError` so stale tabs recover from redeployed lazy chunks.

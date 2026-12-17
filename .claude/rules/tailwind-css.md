@@ -7,25 +7,24 @@ paths:
 
 # Tailwind CSS v4
 
-## Tailwind v4 CSS-First Configuration
-- Use Tailwind CSS v4 CSS-first entrypoints (`@import "tailwindcss";`, `@theme { ... }`, `@custom-variant`) with `@tailwindcss/vite`; never generate legacy v3 `@tailwind base; @tailwind components; @tailwind utilities;` directives or redundant `tailwind.config.js` files.
-- Define colors, typography, spacing, and radii as semantic CSS custom properties / `@theme` tokens rather than repeating arbitrary hex values (`bg-[#...]`) across components.
-- Prefer theme-safe semantic token classes (`bg-surface`, `text-foreground`, `text-muted`, `border-subtle`) over raw light/dark palette shades (`bg-white`, `text-black`) so dark mode and theming work consistently.
+## CSS-First Configuration
+- Use v4 CSS-first entrypoints (`@import "tailwindcss";`, `@theme { ... }`, `@custom-variant`) with `@tailwindcss/vite`; never write v3 `@tailwind base; @tailwind components; @tailwind utilities;` directives or a redundant `tailwind.config.js`.
+- Define colors, typography, spacing, and radii as semantic `@theme` tokens / CSS custom properties instead of repeating arbitrary hex values (`bg-[#...]`).
+- Prefer semantic token classes (`bg-surface`, `text-foreground`, `text-muted`, `border-subtle`) over raw shades (`bg-white`, `text-black`) so dark mode and theming work.
 
-## Static Class Detection & Composition
-- Always write complete, static Tailwind class names so Tailwind's scanner preserves them in production builds.
-- Never construct class names dynamically with template fragments (e.g., `` `text-${status}-600` ``); use an explicit lookup object mapping variants to full class strings.
-- For reusable UI primitives that accept `className` overrides or variants, compose classes through a `cn()` helper (`clsx` + `tailwind-merge`) or `cva` rather than raw string concatenation to prevent utility specificity conflicts.
+## Static Classes & Composition
+- Write complete, static class names so the scanner keeps them in production builds; never build them from template fragments (`` `text-${status}-600` ``), use a lookup object of full class strings.
+- In reusable primitives that accept `className` or variants, compose with `cn()` (`clsx` + `tailwind-merge`) or `cva`, not string concatenation, to avoid utility conflicts.
 
 ## Cascade & Utility Discipline
-- Avoid `!important` (v4 trailing `class!` modifier or CSS `!important`) and inline `style={{ ... }}` except for truly dynamic runtime values (e.g., measured coordinates, CSS custom property percentages).
-- Define custom utilities with Tailwind v4 `@utility <name> { ... }` (so variants like `hover:` and `md:` work automatically), and place custom base resets or component classes inside explicit `@layer base` / `@layer components` blocks.
-- Keep repeated multi-class patterns dry through React components rather than sprawling `@apply` chains.
+- Avoid `!important` (v4 trailing `class!` or CSS) and inline `style={{ ... }}` except for truly dynamic runtime values (measured coordinates, custom-property percentages).
+- Define custom utilities with v4 `@utility <name> { ... }` (so `hover:`/`md:` variants work), and put custom base resets or component classes in explicit `@layer base` / `@layer components` blocks.
+- Dry up repeated class patterns with React components, not sprawling `@apply` chains.
 
-## Responsive, Layout Resilience & Motion
-- Style mobile-first and layer responsive breakpoints (`sm:`, `md:`, `lg:`) upward; prefer logical spacing/positioning utilities (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`) over physical `ml-*`/`mr-*` when RTL or multi-locale support applies.
-- Prefer `h-dvh`/`min-h-dvh` over `h-screen`/`min-h-screen` (avoids mobile browser address-bar clipping) and `w-full` over `w-screen` (avoids Windows horizontal scrollbars).
-- Prevent layout blowout on dynamic/translated text: apply `min-w-0` on flex/grid children containing truncating or wrapping text, `break-words`/`truncate` on long unbroken strings (emails, URLs, IDs), and avoid fixed pixel widths on buttons/labels.
-- Keep stacking predictable with tokenized z-index layers or the native Top Layer (`<dialog>.showModal()`, Popover API) instead of arbitrary `z-[9999]`.
-- Never gate essential controls behind hover-only styles (`group-hover:` without focus-within/tap visibility on touch devices).
-- Focus-visible styles and `motion-reduce:` requirements live in `accessibility.md`; animation, transitions, hover feedback, and overlay behavior live in `motion-interaction.md`.
+## Responsive & Layout Resilience
+- Style mobile-first, layering `sm:`/`md:`/`lg:` upward; prefer logical utilities (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`) over `ml-*`/`mr-*` when RTL or multi-locale support applies.
+- Prefer `h-dvh`/`min-h-dvh` over `h-screen`/`min-h-screen` (mobile address-bar clipping) and `w-full` over `w-screen` (Windows horizontal scrollbars).
+- Prevent blowout from dynamic or translated text: `min-w-0` on flex/grid children with truncating or wrapping text, `break-words`/`truncate` on long unbroken strings (emails, URLs, IDs), and no fixed pixel widths on buttons/labels.
+- Use tokenized z-index layers or the native Top Layer (`<dialog>.showModal()`, Popover API) instead of arbitrary `z-[9999]`.
+- Never put essential information or controls behind hover alone (`group-hover:` without focus-within/tap visibility on touch devices); hover only enhances focus- and tap-reachable UI.
+- Focus-visible and `motion-reduce:` requirements: `accessibility.md`; animation, hover feedback, and overlays: `motion-interaction.md`.

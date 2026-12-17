@@ -1,20 +1,20 @@
 ---
 name: prepare-release
-description: Run a pre-deploy GO/NO-GO gate on a release candidate—verification and supply-chain checks, a release-scope and high-risk-surface preflight, cache/rewrite/source-map/config review, a conditional security audit, and a rollback plan. Use before deploying a React app to production or cutting a release tag.
+description: Pre-deploy GO/NO-GO gate for a release candidate (verification, release preflight, cache/config review, conditional security audit, rollback plan). Use before deploying a React app to production or cutting a release tag.
 argument-hint: "[--range <last-release-ref>[..HEAD]] [--dist <dir>] [--url <preview-url>]"
 ---
 
 # Prepare Release (GO / NO-GO Gate)
 
-Checks that a release candidate is safe to deploy, trace, and roll back. The rules being checked live in `.claude/rules/release-deployment.md`, `.claude/rules/security.md`, and `.claude/rules/error-handling.md`. This skill never deploys, tags, or pushes.
+Check that a release candidate is safe to deploy, trace, and roll back. Rules checked: `.claude/rules/release-deployment.md`, `.claude/rules/security.md`, and `.claude/rules/error-handling.md`. This skill never deploys, tags, or pushes.
 
 ## Workflow
 
 ### 1. Verify the Candidate
-- Read `package.json` scripts and run, in order: typecheck, lint, unit tests, and the production build (the preflight in step 2 scans its output). Run `test:e2e` too when it exists and the user confirms a server or preview is available.
+- From `package.json` scripts, run in order: typecheck, lint, unit tests, and the production build (step 2 scans its output). Run `test:e2e` too when it exists and the user confirms a server or preview is available.
 - Run the package manager's production dependency audit (`npm audit --omit=dev`, `pnpm audit --prod`, or the yarn/bun equivalent) and note high and critical advisories.
 - When a last-release ref is known, run `node .claude/skills/audit-diff/scripts/static-scan.mjs <last-release-ref>` for Tier 1/Tier 2 hook violations across the whole release.
-- Record every check as `command — PASS | FAIL | SKIPPED (reason)`. Keep going after a failure so the report is complete.
+- Record every check as `command — PASS | FAIL | SKIPPED (reason)`; keep going after a failure so the report is complete.
 
 ### 2. Run the Release Preflight
 - Run `node .claude/skills/prepare-release/scripts/release-preflight.mjs [--range <ref>[..<ref>]] [--dist <dir>]`. A bare ref means `<ref>..HEAD`; without `--range` it uses the latest tag, and with no tags it inventories every tracked file and warns.
@@ -35,13 +35,12 @@ Read the changed files of each non-empty surface and check them against `release
 - If the user gave a preview URL, check it with `curl -sI`: `/` and `/sw.js` are `no-cache`, a real hashed asset is `immutable`, `/assets/missing-<random>.js` returns `404` (not `text/html`), a deep route returns `200` HTML, and `.map` files are not served. Only request URLs the user supplied.
 
 ### 4. Run the Conditional Security Audit
-- If the preflight says `security-a11y-auditor: required`, launch `security-a11y-auditor` with the release range, the triggering files, and the preflight output.
-- Otherwise record `security-a11y-auditor: skipped (<reason from preflight>)`.
-- For a full code review of a large release, suggest `/audit-diff <last-release-ref>` to the user. It is not required for this gate.
+- If the preflight says `security-a11y-auditor: required`, launch `security-a11y-auditor` with the release range, the triggering files, and the preflight output. Otherwise record `security-a11y-auditor: skipped (<reason from preflight>)`.
+- For a full code review of a large release, suggest `/audit-diff <last-release-ref>` to the user; it is not required for this gate.
 
 ### 5. Decide
 - **NO-GO** when any of these hold: a failing typecheck, lint, test, or build; a preflight `[BLOCK]`; an unresolved Blocking finding from the auditor; a high or critical production advisory with no accepted mitigation; a destructive non-expand-and-contract migration; or no workable rollback path.
-- Warnings do not block on their own. List each one with the action the user must take.
+- Warnings do not block on their own; list each with the action the user must take.
 - Do not fix findings during this skill unless the user asks. After a fix, rerun the affected checks and the preflight before changing the verdict.
 
 ### 6. Report
