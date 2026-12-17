@@ -46,6 +46,7 @@ This repository is a reusable Claude Code guardrails kit targeting **React + Vit
 | `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Runs `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel with local verification on git-changed files (plus the viewport scan when given an app URL) |
 | `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Renders routes at 320/375/768/1280px with the target repo's local Playwright (`scripts/viewport-scan.mjs`; skips cleanly without it), reports overflow and small targets, and hands screenshots to `ui-ux-reviewer` |
 | `.claude/skills/prepare-release/SKILL.md` | `/prepare-release` | Pre-deploy GO/NO-GO gate: verification and dependency audit, release preflight (`scripts/release-preflight.mjs`: scope, high-risk surfaces, lockfiles, public source maps, release ID), cache/rewrite/config review, conditional `security-a11y-auditor`, rollback plan |
+| `.claude/skills/refine-prompt/SKILL.md` | `/refine-prompt` | User-only (`disable-model-invocation: true`) rewrite of a rough request into a grounded, self-contained agent prompt (goal, context, scope, constraints, acceptance criteria, verification); never starts the task without approval |
 
 ## Specialized Subagents
 
