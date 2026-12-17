@@ -28,6 +28,12 @@ paths:
 - Define custom utilities with v4 `@utility <name> { ... }` (so `hover:`/`md:` variants work), and put custom base resets or component classes in explicit `@layer base` / `@layer components` blocks.
 - Dry up repeated class patterns with React components, not sprawling `@apply` chains.
 
+## Translucent Surfaces (Glass)
+- Define glass once as a token-driven `@utility` (`@utility glass { ... }`: surface alpha, blur, border, and shadow from `@theme` tokens, with light and dark values); never sprinkle per-component `backdrop-blur-[..]`, `bg-white/10`, or arbitrary `[backdrop-filter:...]`.
+- Keep text on glass at AA contrast against the worst-case backdrop (bright photo, busy content) in every theme (`accessibility.md`); raise surface opacity instead of adding text shadows.
+- Swap in an opaque surface under `prefers-reduced-transparency: reduce`, `forced-colors: active`, and `@supports not (backdrop-filter: blur(1px))` (`browser-support.md`).
+- Blur is expensive paint: keep few blurred layers on screen, never stack glass on glass, never blur large scrolling regions, and never animate `backdrop-filter`; animate the surface's `opacity`/`transform` instead (`performance.md`).
+
 ## Responsive & Layout Resilience
 - Style mobile-first, layering `sm:`/`md:`/`lg:` upward; prefer logical utilities (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`) over `ml-*`/`mr-*` when RTL or multi-locale support applies.
 - Prefer `min-h-dvh` over `h-screen`/`min-h-screen` (mobile address-bar clipping), using a fixed `h-dvh` only for shells whose content scrolls inside (`responsive-design.md`), and `w-full` over `w-screen` (Windows horizontal scrollbars).

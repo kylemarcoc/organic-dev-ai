@@ -26,6 +26,8 @@ export const VERSION_GATED_RULES = new Map([
   ["no-zod-v3-deprecated-api", ["zod", 4]],
   ["no-zod-v4-removed-errors", ["zod", 4]],
   ["no-tailwind-v3-directives", ["tailwindcss", 4]],
+  // `rotate-x-*`/`rotate-y-*` and `pointer-fine:` only exist from Tailwind v4.
+  ["no-unguarded-3d-hover", ["tailwindcss", 4]],
   ["no-tanstack-v4-positional-args", ["@tanstack/react-query", 5]],
   ["no-tanstack-v4-query-callbacks", ["@tanstack/react-query", 5]],
   // v6 apps need `react-router-dom`; from v7 it is a legacy re-export (removed in v8).

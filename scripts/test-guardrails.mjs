@@ -3214,6 +3214,162 @@ test("post-edit-guard warns on transition-all, unguarded looping animation, and 
   ]);
 });
 
+test("post-edit-guard warns on unguarded scroll motion, unguarded 3D hover, and ad-hoc or animated glass blur", () => {
+  const ui = [
+    "export function Showcase() {",
+    "  return (",
+    "    <div>",
+    '      <main className="scroll-smooth" />',
+    '      <main className="motion-safe:scroll-smooth" />',
+    '      <main className="scroll-smooth motion-reduce:scroll-auto" />',
+    '      <div className="[animation-timeline:view()] animate-reveal" />',
+    '      <div className="motion-safe:[animation-timeline:view()] motion-safe:animate-reveal" />',
+    '      <div className="transition-transform hover:rotate-y-12" />',
+    '      <div className="group-hover/card:-rotate-x-6" />',
+    '      <div className="motion-safe:pointer-fine:hover:rotate-y-180" />',
+    '      <div className="pointer-fine:hover:rotate-y-180 motion-reduce:transform-none" />',
+    '      <div className="rotate-y-180 perspective-distant transform-3d backface-hidden" />',
+    '      <div className="glass backdrop-blur-[18px]" />',
+    '      <div className="[backdrop-filter:blur(8px)_saturate(1.5)]" />',
+    '      <div className="backdrop-blur-md backdrop-blur-(--glass-blur)" />',
+    '      <div className="transition-[backdrop-filter,opacity] duration-200" />',
+    '      <div className="transition-[opacity,transform]" />',
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const res = evaluatePostEdit("src/shared/ui/Showcase.tsx", ui);
+  assert.deepEqual(res.blocking, []);
+  const rule = (id) => res.warnings.filter((w) => w.ruleId === id);
+  assert.deepEqual(rule("no-unguarded-scroll-motion").map((w) => [w.line, w.sourceRule]), [
+    [4, "motion-interaction.md"],
+    [7, "motion-interaction.md"],
+  ]);
+  assert.match(rule("no-unguarded-scroll-motion")[0].remediation, /motion-safe:scroll-smooth/);
+  assert.deepEqual(rule("no-unguarded-3d-hover").map((w) => [w.line, w.sourceRule]), [
+    [9, "motion-interaction.md"],
+    [10, "motion-interaction.md"],
+  ]);
+  assert.match(rule("no-unguarded-3d-hover")[0].message, /prefers-reduced-motion.*and on touch and stylus input/);
+  assert.match(rule("no-unguarded-3d-hover")[0].remediation, /`motion-safe:pointer-fine:hover:rotate-y-12`/);
+
+  // Each missing guard is named on its own; `pointer-fine:` and an arbitrary pointer media variant both count
+  const hover3d = (cls) =>
+    evaluatePostEdit("src/shared/ui/Tilt.tsx", `export const Tilt = () => <div className="${cls}" />;`).warnings.filter(
+      (w) => w.ruleId === "no-unguarded-3d-hover",
+    );
+  const pointerGap = hover3d("motion-safe:hover:rotate-y-6");
+  assert.equal(pointerGap.length, 1);
+  assert.doesNotMatch(pointerGap[0].message, /prefers-reduced-motion/);
+  assert.match(pointerGap[0].remediation, /`pointer-fine:motion-safe:hover:rotate-y-6`/);
+  const motionGap = hover3d("pointer-fine:hover:-rotate-x-3");
+  assert.equal(motionGap.length, 1);
+  assert.doesNotMatch(motionGap[0].message, /touch and stylus/);
+  assert.match(motionGap[0].remediation, /motion-reduce:transform-none/);
+  assert.deepEqual(hover3d("motion-safe:any-pointer-fine:hover:rotate-y-6"), []);
+  assert.deepEqual(hover3d("[@media(pointer:fine)]:motion-safe:hover:rotate-y-6"), []);
+  assert.deepEqual(hover3d("pointer-fine:rotate-y-6 motion-safe:transition-transform"), []);
+  assert.deepEqual(rule("no-arbitrary-backdrop-blur").map((w) => [w.line, w.sourceRule]), [
+    [14, "tailwind-css.md"],
+    [15, "tailwind-css.md"],
+  ]);
+  assert.deepEqual(rule("no-animated-backdrop-filter").map((w) => [w.line, w.sourceRule]), [[17, "tailwind-css.md"]]);
+
+  // Test files are exempt
+  const testRes = evaluatePostEdit("src/shared/ui/Showcase.test.tsx", ui);
+  assert.equal(
+    testRes.warnings.filter((w) =>
+      /^no-(?:unguarded-scroll-motion|unguarded-3d-hover|arbitrary-backdrop-blur|animated-backdrop-filter)$/.test(w.ruleId),
+    ).length,
+    0,
+  );
+
+  // CSS: smooth scrolling and scroll timelines warn only when the file has no reduced-motion guard
+  const css = [
+    "html { scroll-behavior: smooth; }",
+    ".reveal { animation: reveal linear both; animation-timeline: view(); }",
+    ".plain { animation-timeline: auto; }",
+    ".b { @apply scroll-smooth; }",
+    ".glass { transition: backdrop-filter 300ms, opacity 200ms; }",
+    ".glass-2 { transition-property: opacity, transform; }",
+    ".glass-3 { @apply transition-[backdrop-filter]; }",
+  ].join("\n");
+  const cssRes = evaluatePostEdit("src/index.css", css);
+  const cssRule = (id) => cssRes.warnings.filter((w) => w.ruleId === id).map((w) => w.line);
+  assert.deepEqual(cssRule("no-unguarded-scroll-motion"), [1, 2, 4]);
+  assert.deepEqual(cssRule("no-animated-backdrop-filter"), [5, 7]);
+
+  const guardedCss = [
+    "@media (prefers-reduced-motion: no-preference) {",
+    "  html { scroll-behavior: smooth; }",
+    "  @supports (animation-timeline: view()) {",
+    "    .reveal { animation: reveal linear both; animation-timeline: view(); }",
+    "  }",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/index.css", guardedCss).warnings.filter((w) => w.ruleId === "no-unguarded-scroll-motion"),
+    [],
+  );
+});
+
+test("post-edit-guard warns on undisposed WebGL renderers and gates 3D hover to Tailwind v4 hosts", (t) => {
+  const webgl = (source, file = "src/features/hero/hooks/useHeroScene.ts") =>
+    evaluatePostEdit(file, source).warnings.filter((w) => w.ruleId === "no-undisposed-webgl-renderer");
+
+  // Never disposed: named, typed, ref-assigned, WebGPU, and unassigned renderers
+  const leaky = [
+    'import * as THREE from "three";',
+    "export function mount(el: HTMLElement, rendererRef: { current: THREE.WebGLRenderer | null }) {",
+    "  const renderer = new THREE.WebGLRenderer({ antialias: true });",
+    "  const typed: THREE.WebGLRenderer = new THREE.WebGLRenderer();",
+    "  rendererRef.current = new WebGLRenderer();",
+    "  const gpu = new WebGPURenderer();",
+    "  el.append(new THREE.WebGLRenderer().domElement);",
+    "  return () => { geometry.dispose(); material.dispose(); };",
+    "}",
+  ].join("\n");
+  const leaks = webgl(leaky);
+  assert.deepEqual(leaks.map((w) => [w.line, w.sourceRule]), [
+    [3, "motion-interaction.md"],
+    [4, "motion-interaction.md"],
+    [5, "motion-interaction.md"],
+    [6, "motion-interaction.md"],
+  ]);
+  assert.match(leaks[0].remediation, /`renderer\.dispose\(\)`/);
+  assert.match(leaks[2].message, /`rendererRef\.current`/);
+  assert.match(leaks[3].message, /WebGPURenderer/);
+
+  // Disposed by name (optional chaining and refs included), or an unassigned renderer with any `.dispose()` in the file
+  const disposed = [
+    'import * as THREE from "three";',
+    "export function mount(el: HTMLElement, rendererRef: { current: THREE.WebGLRenderer | null }) {",
+    "  const renderer = new THREE.WebGLRenderer({ antialias: true });",
+    "  const typed: THREE.WebGLRenderer = new THREE.WebGLRenderer();",
+    "  rendererRef.current = new WebGLRenderer();",
+    "  el.append(new THREE.WebGLRenderer().domElement);",
+    "  return () => {",
+    "    renderer.dispose();",
+    "    typed?.dispose();",
+    "    rendererRef.current?.dispose();",
+    "  };",
+    "}",
+  ].join("\n");
+  assert.deepEqual(webgl(disposed), []);
+
+  // React Three Fiber's `<Canvas>` owns its renderer; test files are exempt
+  assert.deepEqual(webgl('import { Canvas } from "@react-three/fiber";\nexport const Hero = () => <Canvas />;', "src/features/hero/components/Hero.tsx"), []);
+  assert.deepEqual(webgl(leaky, "src/features/hero/hooks/useHeroScene.test.ts"), []);
+
+  // `rotate-x-*`/`rotate-y-*` and `pointer-fine:` are Tailwind v4: hosts on v3 skip the 3D hover check
+  const tilt = 'export const Tilt = () => <div className="hover:rotate-y-12" />;';
+  const legacyDir = makeTempDir(t, "organic-tw3-");
+  fs.writeFileSync(path.join(legacyDir, "package.json"), JSON.stringify({ devDependencies: { tailwindcss: "^3.4.0" } }));
+  const hover3d = (file) => evaluatePostEdit(file, tilt).warnings.filter((w) => w.ruleId === "no-unguarded-3d-hover");
+  assert.deepEqual(hover3d(path.join(legacyDir, "src", "shared", "ui", "Tilt.tsx")), []);
+  assert.equal(hover3d("src/shared/ui/Tilt.tsx").length, 1);
+});
+
 test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
   const ui = [
     'const features = [{ title: "Feature 1", description: "Exports invoices as CSV" }];',

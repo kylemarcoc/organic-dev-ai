@@ -2727,6 +2727,8 @@ export function evaluatePostEdit(filePath, content) {
   const codeLines = isJsTs ? maskedLines.map((line) => stripInlineLineComment(line)) : maskedLines;
   const usesRhfResolver =
     usesReactHookForm && codeLines.some((line) => /\bresolver\s*:/.test(line));
+  const cssHasReducedMotionGuard =
+    isCss && codeLines.some((line) => /prefers-reduced-motion|@variant\s+motion-(?:safe|reduce)\b/i.test(line));
 
   const blocking = [];
   const warnings = [];
@@ -3078,6 +3080,38 @@ export function evaluatePostEdit(filePath, content) {
         i,
         "`transition: all` animates every changed property, including layout properties, which causes jank and unintended motion.",
         "List the properties instead, e.g. `transition-property: opacity, transform` or `transition-colors`.",
+      );
+    }
+
+    // 10b3. no-unguarded-scroll-motion (CSS; JSX classes are checked in react-modern-checks)
+    // A file with any reduced-motion query or `@variant motion-*` block is treated as guarded.
+    if (
+      isCss &&
+      /(?:\bscroll-behavior\s*:\s*smooth\b|(?<![\w-])animation-timeline\s*:(?!\s*(?:none|auto)\b)\s*[^;\s]|@apply\b[^;]*(?<![\w:-])scroll-smooth(?![\w-]))/i.test(codeLine) &&
+      !cssHasReducedMotionGuard
+    ) {
+      record(
+        "warn",
+        "no-unguarded-scroll-motion",
+        "motion-interaction.md",
+        i,
+        "Smooth scrolling or a scroll-driven animation moves content for users who set `prefers-reduced-motion: reduce`.",
+        "Wrap it in `@media (prefers-reduced-motion: no-preference) { ... }` (or `@variant motion-safe`), and put scroll timelines inside `@supports (animation-timeline: view())`.",
+      );
+    }
+
+    // 10b4. no-animated-backdrop-filter (CSS; JSX classes are checked in react-modern-checks)
+    if (
+      isCss &&
+      /(?:\btransition(?:-property)?\s*:[^;]*(?<![\w-])backdrop-filter\b|@apply\b[^;]*transition-\[[^\]\s]*backdrop)/i.test(codeLine)
+    ) {
+      record(
+        "warn",
+        "no-animated-backdrop-filter",
+        "tailwind-css.md",
+        i,
+        "Transitioning `backdrop-filter` repaints the blurred region on every frame, which janks scrolling and input.",
+        "Keep the blur static and animate the glass surface's `opacity` or `transform` instead.",
       );
     }
 

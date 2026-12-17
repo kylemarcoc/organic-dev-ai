@@ -56,6 +56,23 @@ const MOTION_VARIANT_RE = /(?:^|[\s"'`{:])motion-(?:safe|reduce):/;
 const HOVER_LAYOUT_CLASS_RE =
   /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)+)!?(-?(?:border(?:-[xytrblse])?(?:-\d+)?|font-(?:thin|extralight|light|normal|medium|semibold|bold|extrabold|black)|[pm][xytrblse]?-(?:\d+(?:\.\d+)?|px|\[[^\]\s]+\])|text-(?:xs|sm|base|lg|[2-9]?xl)(?:\/[^\s"'`}]+)?))!?(?=[\s"'`}]|$)/g;
 const HOVER_VARIANT_RE = /^(?:group-|peer-)?hover(?:\/[\w-]+)?$/;
+// Smooth scrolling and scroll timelines move content for reduced-motion users unless gated.
+const SCROLL_MOTION_CLASS_RE =
+  /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?(scroll-smooth|\[animation-timeline:[^\]\s]+\])!?(?=[\s"'`}]|$)/g;
+const SCROLL_MOTION_RESET_RE = /motion-reduce:(?:[^\s"'`:{}]+:)*!?(?:scroll-auto|animate-none|\[animation(?:-timeline)?:[^\]\s]+\])/;
+// Hover-triggered 3D rotation (tilt, flip cards); `motion-reduce:` resets count as a guard.
+const HOVER_3D_CLASS_RE = /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)+)!?(-?rotate-[xy]-[^\s"'`}]+?)!?(?=[\s"'`}]|$)/g;
+const HOVER_3D_RESET_RE = /motion-reduce:(?:[^\s"'`:{}]+:)*!?(?:rotate-[xy]-0|transform-none)(?=[\s"'`}]|$)/;
+// `pointer-fine:` (or an arbitrary `[@media(pointer:fine)]:`) keeps hover tilt off touch and stylus input.
+// The arbitrary form contains `:`, so it is matched on the raw variant chain, not per split variant.
+const POINTER_FINE_CHAIN_RE = /(?:^|:)(?:any-)?pointer-fine:|\[@media[^\]]*\bpointer:\s*fine\b[^\]]*\]:/;
+// A WebGL/WebGPU renderer, optionally assigned (`const renderer = new THREE.WebGLRenderer(`, `rendererRef.current = new WebGLRenderer(`).
+const WEBGL_RENDERER_RE =
+  /(?:(?:\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)(?:\s*:\s*[^=]+?)?|([A-Za-z_$][\w$]*(?:\??\.[A-Za-z_$][\w$]*)*))\s*=\s*)?\bnew\s+(?:[A-Za-z_$][\w$]*\.)?(WebGLRenderer|WebGPURenderer)\s*\(/;
+// Glass surfaces (`tailwind-css.md`): blur comes from a token-driven `@utility`, and `backdrop-filter` is never animated.
+const ARBITRARY_BACKDROP_CLASS_RE =
+  /(?:^|[\s"'`{])((?:[^\s"'`:{}]+:)*)!?(backdrop-blur-\[[^\]\s]+\]|\[-?(?:webkit-)?backdrop-filter:[^\]\s]+\])!?(?=[\s"'`}]|$)/;
+const ANIMATED_BACKDROP_CLASS_RE = /(?:^|[\s"'`{])(?:[^\s"'`:{}]+:)*!?transition-\[[^\]\s]*backdrop[^\]\s]*\]/;
 
 /**
  * Returns true when a Tailwind variant chain (e.g. `md:hover:`) only applies at a wider breakpoint.
@@ -861,6 +878,28 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
       });
     }
 
+    // 13b. no-undisposed-webgl-renderer (Tier 2: warn, motion-interaction.md 3D transforms & WebGL)
+    // React Three Fiber's `<Canvas>` disposes its own renderer, so only hand-built renderers are checked.
+    const renderer = !isTestFile && !isDts ? WEBGL_RENDERER_RE.exec(codeLine) : null;
+    if (renderer) {
+      const name = renderer[1] ?? renderer[2];
+      const disposeRe = name
+        ? new RegExp(
+            `(?<![\\w$.])${name.replace(/\?\./g, ".").replace(/\$/g, "\\$").replace(/\./g, "\\??\\.")}\\s*\\??\\.\\s*dispose\\s*\\(`,
+          )
+        : /\.\s*dispose\s*\(/;
+      if (!codeLines.some((line) => disposeRe.test(line))) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-undisposed-webgl-renderer",
+          sourceRule: "motion-interaction.md",
+          lineIndex: i,
+          message: `\`new ${renderer[3]}(...)\`${name ? ` (\`${name}\`)` : ""} is never disposed, so every remount leaks a GPU context until the browser drops the oldest one.`,
+          remediation: `Call \`${name ?? "renderer"}.dispose()\` (with geometries, materials, and textures) in the unmount cleanup, or render through React Three Fiber's \`<Canvas>\`.`,
+        });
+      }
+    }
+
     if (isJsxTsx && !isTestFile) {
       // Ancestors (scroll containers) open on this or earlier lines.
       const above = codeLines.slice(Math.max(0, i - 3), i + 1).join("\n");
@@ -976,6 +1015,69 @@ export function findModernReactIssues(filePath, content, codeLines, ctx) {
           remediation: "Show hover with color, shadow, `ring-*`, `outline-*`, or `transform`; reserve border width in the base state (`border-2 border-transparent hover:border-accent`).",
         });
         break;
+      }
+
+      // 19. no-unguarded-scroll-motion (Tier 2: warn, motion-interaction.md scroll-driven effects)
+      for (const m of codeLine.matchAll(SCROLL_MOTION_CLASS_RE)) {
+        if (MOTION_VARIANT_RE.test(m[1]) || SCROLL_MOTION_RESET_RE.test(classText)) continue;
+        findings.push({
+          severity: "warn",
+          ruleId: "no-unguarded-scroll-motion",
+          sourceRule: "motion-interaction.md",
+          lineIndex: i,
+          message: `\`${m[1]}${m[2]}\` moves content on scroll for users who set \`prefers-reduced-motion: reduce\`.`,
+          remediation: `Apply it only with motion allowed (\`motion-safe:${m[2]}\`), so reduced motion gets instant scrolling and the static layout.`,
+        });
+        break;
+      }
+
+      // 20. no-unguarded-3d-hover (Tier 2: warn, motion-interaction.md 3D transforms)
+      // One finding names every missing guard: reduced motion and fine-pointer input.
+      for (const m of codeLine.matchAll(HOVER_3D_CLASS_RE)) {
+        const variants = m[1].split(":");
+        if (!variants.some((variant) => HOVER_VARIANT_RE.test(variant))) continue;
+        const missingMotionGuard = !MOTION_VARIANT_RE.test(m[1]) && !HOVER_3D_RESET_RE.test(classText);
+        const missingPointerGuard = !POINTER_FINE_CHAIN_RE.test(m[1]);
+        if (!missingMotionGuard && !missingPointerGuard) continue;
+        const gaps = [
+          missingMotionGuard && "for users who set `prefers-reduced-motion: reduce`",
+          missingPointerGuard && "on touch and stylus input (no `pointer-fine:`)",
+        ].filter(Boolean);
+        const guarded = `${missingMotionGuard ? "motion-safe:" : ""}${missingPointerGuard ? "pointer-fine:" : ""}${m[1]}${m[2]}`;
+        findings.push({
+          severity: "warn",
+          ruleId: "no-unguarded-3d-hover",
+          sourceRule: "motion-interaction.md",
+          lineIndex: i,
+          message: `\`${m[1]}${m[2]}\` tilts or flips in 3D on hover ${gaps.join(" and ")}.`,
+          remediation: `Gate it: \`${guarded}\`${missingMotionGuard ? " (or reset it with `motion-reduce:transform-none`)" : ""}.`,
+        });
+        break;
+      }
+
+      // 21. no-arbitrary-backdrop-blur (Tier 2: warn, tailwind-css.md translucent surfaces)
+      const backdrop = ARBITRARY_BACKDROP_CLASS_RE.exec(codeLine);
+      if (backdrop) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-arbitrary-backdrop-blur",
+          sourceRule: "tailwind-css.md",
+          lineIndex: i,
+          message: `\`${backdrop[1]}${backdrop[2]}\` hard-codes a glass blur in one component, so surfaces drift apart and skip the reduced-transparency and no-support fallbacks.`,
+          remediation: "Define glass once as a token-driven `@utility` (blur, surface alpha, border from `@theme`, with fallbacks) and apply that class.",
+        });
+      }
+
+      // 22. no-animated-backdrop-filter (Tier 2: warn, tailwind-css.md translucent surfaces / performance.md)
+      if (ANIMATED_BACKDROP_CLASS_RE.test(codeLine)) {
+        findings.push({
+          severity: "warn",
+          ruleId: "no-animated-backdrop-filter",
+          sourceRule: "tailwind-css.md",
+          lineIndex: i,
+          message: "Transitioning `backdrop-filter` repaints the blurred region on every frame, which janks scrolling and input.",
+          remediation: "Keep the blur static and animate the glass surface's `opacity` or `transform` (`transition-[opacity,transform]`).",
+        });
       }
     }
   }

@@ -29,6 +29,27 @@ paths:
 - Mount one shared `LazyMotion` (lazy-loaded features, `strict`) inside `MotionConfig reducedMotion="user"` near the app root, and animate with `m.*`, not the full-bundle `motion.*`.
 - Read durations and easings from the same theme tokens as CSS instead of hard-coding `transition={{ duration: ... }}` per component.
 
+## Scroll-Driven Effects
+- Prefer CSS scroll-driven animations (`animation-timeline: scroll()`/`view()`) inside `@supports (animation-timeline: view())`; use `motion`'s `useScroll` only where CSS can't express the effect.
+- Make the resting state the visible one: reveal-on-scroll content is fully shown when JS, `IntersectionObserver`, or the CSS feature is missing, never `opacity-0` until a script runs.
+- Drive parallax and scroll-linked movement with `transform`/`opacity` only; never write layout from `scroll` handlers (INP: `performance.md`).
+- Gate `scroll-behavior: smooth` (`motion-safe:scroll-smooth`), parallax, and scroll-linked movement behind `prefers-reduced-motion: no-preference`; reduced motion gets the static layout.
+- Use `scroll-snap` with `proximity` or short sections so keyboard, find-in-page, and 200% zoom users can reach all content (`responsive-design.md`).
+
+## 3D Transforms & WebGL
+- Set `perspective` on the parent and `transform-style: preserve-3d` (`transform-3d`) only where children must share the 3D space; hide back faces (`backface-hidden`) on flip cards.
+- A flipped face is real UI: keep its controls keyboard-reachable only when visible (`inert` on the hidden face) and announce the swap like any toggled state.
+- Gate pointer-driven tilt on `pointer-fine:` / `(hover: hover)`, update it once per `requestAnimationFrame`, reset to flat on pointer leave, remove listeners on unmount, and keep it off under reduced motion (`motion-safe:` on `hover:rotate-x-*`/`rotate-y-*`).
+- Load WebGL/three.js scenes lazily at module scope (`react-vite.md`) with a static poster as the LCP and the no-WebGL fallback; dispose of renderer, geometries, materials, and textures on unmount, and pause rendering offscreen or when `document.hidden`.
+- Never put essential content or controls only inside a `<canvas>`; mirror them in the DOM.
+
+## 3D on Scroll
+- Build scroll-linked 3D (sections tilting, rotating, or zooming in depth) by combining the two sections above: a `view()` timeline driving `transform` keyframes, with `perspective` on a non-scrolling ancestor so the vanishing point stays fixed while content moves.
+- End every section flat and at full size in its readable range (`animation-range: entry`/`cover`): text is never left rotated, scaled, or pushed back while the user is meant to read it.
+- Pinned (`sticky`) 3D stages must release after a bounded scroll distance, keep page scrolling, keyboard scrolling, and focus order intact, and never hijack wheel or touch input.
+- For a scroll-driven three.js camera, read scroll progress once per `requestAnimationFrame` (or from `useScroll`), never render from `scroll` events, and stop rendering when the scene leaves the viewport.
+- Under reduced motion, or without scroll-timeline or WebGL support, render the sections as a normal flat stack with the same content and order.
+
 ## Hover Feedback
 - Show hover with color, shadow, `ring-*`, `outline-*`, or `transform`; never change border width, font weight, padding, or font size on hover (the layout jumps). Hover only enhances focus- and tap-reachable UI (`tailwind-css.md`).
 - When hover adds a border, reserve its space in the base state (`border-2 border-transparent hover:border-accent`).

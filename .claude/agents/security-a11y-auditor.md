@@ -21,7 +21,7 @@ Single-file pattern checks (hardcoded secrets, secret `VITE_*` env vars, unsafe 
 ## WCAG 2.2 AA Accessibility Audit
 1. **Structure & Navigation**: Verify a single `<main>`, logical heading order, a working skip link, and a route `<title>` update on every navigation.
 2. **Keyboard & Focus Behavior**: Verify full keyboard operability of custom widgets, modal focus trap + `Escape` + `inert` background + focus restoration to the trigger, and sensible focus after route changes and destructive actions.
-3. **ARIA State & Feedback**: Verify icon-only controls have accessible names, form errors use `aria-invalid` + `aria-describedby` + `role="alert"`/`aria-live="polite"`, `aria-current`/`aria-expanded`/`aria-controls` stay in sync with UI state, touch targets are at least `24x24px`, animations respect `motion-reduce:`, and hover- or focus-triggered content (tooltips, popovers) is dismissible, hoverable, and persistent (WCAG 1.4.13).
+3. **ARIA State & Feedback**: Verify icon-only controls have accessible names, form errors use `aria-invalid` + `aria-describedby` + `role="alert"`/`aria-live="polite"`, `aria-current`/`aria-expanded`/`aria-controls` stay in sync with UI state, touch targets are at least `24x24px`, animations, smooth scrolling, scroll-linked and 3D motion respect `motion-reduce:`, text on glass surfaces meets AA contrast with an opaque `prefers-reduced-transparency`/`forced-colors` fallback, and hover- or focus-triggered content (tooltips, popovers) is dismissible, hoverable, and persistent (WCAG 1.4.13).
 
 ## Output Format
 Report exactly these three sections, in this order; write `None` under an empty section:
