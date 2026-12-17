@@ -56,6 +56,9 @@ organic-dev-ai/
 │   │   ├── scaffold-react-app/
 │   │   │   ├── SKILL.md                     # /scaffold-react-app user-only greenfield setup workflow
 │   │   │   └── scripts/scaffold.mjs         # Deterministic zero-dep React + Vite project generator
+│   │   ├── adopt-kit/
+│   │   │   ├── SKILL.md                     # /adopt-kit user-only install/update into an existing repo
+│   │   │   └── scripts/adopt.mjs            # Deterministic dry run, backup, replace & settings merge
 │   │   ├── add-feature/
 │   │   │   ├── SKILL.md                     # /add-feature vertical-slice feature workflow
 │   │   │   └── scripts/create-slice.mjs     # Deterministic vertical-slice file generator
@@ -132,6 +135,15 @@ Markdown rules guide engineering judgment, while hooks enforce mechanical invari
 Project-local workflows live in `.claude/skills/<name>/SKILL.md` and pair slim prose steps with deterministic zero-dependency Node generator scripts (`scripts/*.mjs`):
 
 - **`/scaffold-react-app <app-name> [--starter <feature>] [--with-router] [--with-motion]`** (`.claude/skills/scaffold-react-app/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow that runs `scripts/scaffold.mjs` to deterministically generate a feature-first (`src/features/`) React + Vite + strict TypeScript + Tailwind CSS v4 + TanStack Query v5 + Zod + Base UI app (with a styled `src/shared/ui/Dialog.tsx` wrapper, light/dark tokens, an `http.ts` with typed `ApiError`, timeouts, and `FormData` support, a non-retrying-on-4xx `QueryClient` with global error reporting, `vite:preloadError` and React root error callbacks, MSW + `vitest-axe` test setup, and Playwright mobile-320/mobile/desktop projects with axe and responsive specs) wired with `organic-dev-ai` guardrails. `--with-motion` adds `motion` with a lazy-loaded, reduced-motion-aware `src/shared/ui/MotionProvider.tsx`.
+- **`/adopt-kit <target-repo-path> [--no-prune]`** (`.claude/skills/adopt-kit/SKILL.md`, `disable-model-invocation: true`) — Explicit user-only workflow, run from a session opened in this kit, that installs or updates the kit in an existing repository in replace mode via `scripts/adopt.mjs`. A dry run (the default) lists every `[DELETE]`, `[ADD]`, `[REPLACE]`, `[MERGE]`, `[PRUNE]`, and `[BACKUP]` action and flags deleted files that did not come from the kit; after explicit confirmation, `--apply`:
+  - backs up every deleted or overwritten file to `~/.organic-dev-ai/backups/<target>-<timestamp>/`, outside the repo, before deleting anything;
+  - replaces the target's `.claude/rules/`, `.claude/skills/`, `.claude/agents/`, and `CLAUDE.md` and deletes `AGENTS.md`, `.cursorrules`, `.windsurfrules`, `.cursor/rules/`, and `.github/copilot-instructions.md`;
+  - copies the kit's rules, agents, hooks, and skills (minus `adopt-kit` and `scaffold-react-app`) and prunes rules for libraries the target does not depend on (`--no-prune` keeps them);
+  - writes a `CLAUDE.md` with a Project Commands section from `package.json`;
+  - merges `.claude/settings.json` (keeping target keys and hooks, adding kit hooks once) and `.gitignore`;
+  - leaves `CLAUDE.local.md`, `.claude/settings.local.json`, and target-only hook files untouched.
+
+  It refuses (exit `2`, no changes) a target without `package.json`, one that overlaps the kit, a symlinked `.claude/`, invalid `settings.json`, or a backup folder inside the target. `--smoke` then runs the installed hooks against sample payloads, and the skill records the target's typecheck, lint, and test baseline. Re-running it updates an adopted repo without duplicating settings or `.gitignore` entries.
 - **`/add-feature <feature-name> [brief-description]`** (`.claude/skills/add-feature/SKILL.md`) — Inspects the host repo, stamps vertical-slice boilerplate via `scripts/create-slice.mjs`, implements and wires domain logic/tests against `.claude/rules/*.md`, and runs verification gates. It launches `product-analyst` when requirements are ambiguous or span several roles or flows, and `software-architect` when the plan crosses features or layers, adds a shared abstraction or dependency, or changes a contract; otherwise it records why each was skipped.
 - **`/debug-and-fix <bug, error, or failing test>`** (`.claude/skills/debug-and-fix/SKILL.md`) — Reproduce-first fixing for bugs, flaky tests, and build or runtime errors. It records facts separately from hypotheses, requires a failing automated reproduction before any production edit (or stops as `BLOCKED` with a proposal for the evidence needed), names the root cause as `path:line` plus the violated invariant, keeps the reproduction as a permanent regression test, runs `test-reviewer` and `react-reviewer` when the fix touches shared, async, state, or error boundaries or several files, and ends with a fixed-format report (verdict, reproduction, root cause, fix, verification ledger, follow-ups).
 - **`/audit-diff [base-branch | --staged] [--url <app-url>]`** (`.claude/skills/audit-diff/SKILL.md`) — Runs `scripts/static-scan.mjs` (the `post-edit-guard` checks over the diff) and, when UI changed and an app URL is given, the `/check-responsive` viewport scan, then fans out `react-reviewer`, `security-a11y-auditor`, `ui-ux-reviewer`, and `test-reviewer` in parallel against git-changed files alongside local verification commands, merging results into a single pre-PR release checklist; viewport-scan screenshots go to `ui-ux-reviewer`.
@@ -152,6 +164,8 @@ Read-only agents live in `.claude/agents/*.md` and run in isolated context for u
 - **`software-architect`** (`.claude/agents/software-architect.md`, `model: inherit`) — Before coding, reviews an implementation plan for `shared -> features -> app` dependency direction and cycles, a single owner for every piece of state, Zod-validated and backward-compatible contracts, slice-by-slice rollback, and over- or under-engineering; reports a verdict, Blocking/Warning findings, an ownership map, and open trade-offs.
 
 ## Adopting Into a Project
+
+The primary path is `/adopt-kit <target-repo-path>`, run from a Claude Code session opened in this kit. It previews the changes, backs up what it replaces, installs or updates the kit, and verifies the hooks in the target (see [Reusable Skills](#reusable-skills)). Optional tooling (steps 3–4) stays manual. To adopt by hand instead:
 
 1. Copy `.claude/` (includes `.claude/rules/`, `.claude/skills/`, `.claude/agents/`, and deterministic `.claude/hooks/` + `.claude/settings.json`) into the root of your target repository. *(If you only want Markdown rules without hooks, copy `.claude/rules/` only.)*
 2. Copy `CLAUDE.md` into the root of your target repository (or merge the Guardrail Index, Subagents, and Deterministic Hooks sections into your existing `CLAUDE.md`).

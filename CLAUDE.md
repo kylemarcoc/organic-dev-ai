@@ -43,6 +43,7 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 | Skill File | Command | Purpose |
 | --- | --- | --- |
 | `.claude/skills/scaffold-react-app/SKILL.md` | `/scaffold-react-app` | User-only scaffold of the full stack via `scripts/scaffold.mjs` |
+| `.claude/skills/adopt-kit/SKILL.md` | `/adopt-kit` | User-only install/update of the kit into an existing repo via `scripts/adopt.mjs`: dry run, backup, replace Claude and AI-tool docs, merge settings |
 | `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plan (analyst/architect gates), stamp (`scripts/create-slice.mjs`), wire, and test a vertical slice |
 | `.claude/skills/debug-and-fix/SKILL.md` | `/debug-and-fix` | Reproduce-first fix with `path:line` root cause, regression test, fixed-format report |
 | `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Parallel review subagents + static scan + local checks on changed files (+ viewport scan given an app URL) |

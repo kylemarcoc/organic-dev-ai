@@ -1336,8 +1336,8 @@ test("has no WCAG 2.2 AA axe violations on the root page", async ({ page }) => {
 }
 
 // Kit paths (relative to `.claude/`, POSIX separators) that make no sense inside a generated app:
-// the scaffold skill only runs against an empty directory.
-const KIT_COPY_EXCLUDES = new Set(["settings.local.json", "skills/scaffold-react-app"]);
+// the scaffold skill only runs against an empty directory, and adopt-kit only runs from the kit repo.
+const KIT_COPY_EXCLUDES = new Set(["settings.local.json", "skills/scaffold-react-app", "skills/adopt-kit"]);
 
 function copyDirectoryRecursive(srcDir, destDir, relDir = "") {
   fs.mkdirSync(destDir, { recursive: true });

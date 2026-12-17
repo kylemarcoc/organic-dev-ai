@@ -25,6 +25,13 @@ import { buildSessionContext } from "../.claude/hooks/session-context.mjs";
 import { evaluateStopVerification } from "../.claude/hooks/stop-verify.mjs";
 import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
 import {
+  adoptKit,
+  formatAdoptReport,
+  mergeGitignore,
+  mergeSettings,
+  parseAdoptArgs,
+} from "../.claude/skills/adopt-kit/scripts/adopt.mjs";
+import {
   formatScanReport,
   listDiffFiles,
   parseScanArgs,
@@ -2086,6 +2093,7 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   assert.ok(fs.existsSync(path.join(plainDir, ".claude", "hooks", "pre-tool-guard.mjs")));
   assert.ok(fs.existsSync(path.join(plainDir, ".claude", "skills", "audit-diff", "SKILL.md")));
   assert.equal(fs.existsSync(path.join(plainDir, ".claude", "skills", "scaffold-react-app")), false);
+  assert.equal(fs.existsSync(path.join(plainDir, ".claude", "skills", "adopt-kit")), false);
   const projectClaudeMd = fs.readFileSync(path.join(plainDir, "CLAUDE.md"), "utf8");
   assert.match(projectClaudeMd, /\/audit-diff/);
   assert.match(projectClaudeMd, /react-reviewer/);
@@ -2239,6 +2247,277 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
     assert.deepEqual(check.blocking, [], `Unexpected blocking findings in routed ${relPath}`);
     assert.deepEqual(check.warnings, [], `Unexpected warnings in routed ${relPath}`);
   }
+});
+
+// ============================================================================
+// adopt-kit Tests
+// ============================================================================
+
+/** Maps every file under `dir` (POSIX relative path) to its content; symlinks map to `symlink:<target>`. */
+function snapshotDir(dir) {
+  const out = {};
+  const visit = (abs, rel) => {
+    for (const entry of fs.readdirSync(abs, { withFileTypes: true })) {
+      const childAbs = path.join(abs, entry.name);
+      const childRel = rel ? `${rel}/${entry.name}` : entry.name;
+      if (entry.isSymbolicLink()) out[childRel] = `symlink:${fs.readlinkSync(childAbs)}`;
+      else if (entry.isDirectory()) {
+        out[`${childRel}/`] = "dir";
+        visit(childAbs, childRel);
+      } else out[childRel] = fs.readFileSync(childAbs, "utf8");
+    }
+  };
+  visit(dir, "");
+  return out;
+}
+
+/** Writes `files` (POSIX relative path -> content) under `root`. */
+function writeFixture(root, files) {
+  for (const [rel, content] of Object.entries(files)) {
+    const abs = path.join(root, ...rel.split("/"));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content, "utf8");
+  }
+}
+
+/** A brownfield repo with its own Claude config, other AI-tool docs, and personal files. */
+function makeBrownfieldRepo(t) {
+  const base = makeTempDir(t, "organic-adopt-");
+  const target = path.join(base, "shop-app");
+  writeFixture(target, {
+    "package.json": JSON.stringify({
+      name: "shop-app",
+      scripts: { dev: "vite", build: "tsc -b && vite build" },
+      dependencies: { react: "^19.0.0", zod: "^4.0.0", "@tanstack/react-query": "^5.0.0" },
+      devDependencies: { tailwindcss: "^4.0.0" },
+    }),
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+    ".gitignore": "node_modules",
+    "CLAUDE.md": "# Shop\n\nUse the payments sandbox.\n",
+    "CLAUDE.local.md": "personal notes\n",
+    "AGENTS.md": "agent notes\n",
+    ".cursorrules": "cursor rules\n",
+    ".cursor/rules/style.mdc": "style\n",
+    ".github/copilot-instructions.md": "copilot\n",
+    ".github/workflows/ci.yml": "name: ci\n",
+    ".claude/rules/team-conventions.md": "# Team conventions\n",
+    ".claude/skills/team-deploy/SKILL.md": "# Deploy\n",
+    ".claude/agents/team-reviewer.md": "# Reviewer\n",
+    ".claude/hooks/team-hook.mjs": "// team hook\n",
+    ".claude/settings.local.json": "{}\n",
+    ".claude/settings.json": JSON.stringify({
+      model: "opus",
+      env: { FOO: "1" },
+      permissions: { allow: ["Bash(pnpm test)"], deny: ["Read(**/.env)"] },
+      hooks: { Stop: [{ hooks: [{ type: "command", command: "node .claude/hooks/team-hook.mjs" }] }] },
+    }),
+    "src/main.ts": "export const answer = 42;\n",
+  });
+  return { base, target, backup: path.join(base, "backup") };
+}
+
+test("adopt-kit dry run plans the replacement and writes nothing", (t) => {
+  const { target, backup } = makeBrownfieldRepo(t);
+  const before = snapshotDir(target);
+
+  const result = adoptKit({ targetDir: target, backupDir: backup, kitRoot: REPO_ROOT });
+  assert.deepEqual(snapshotDir(target), before);
+  assert.equal(fs.existsSync(backup), false);
+  assert.equal(result.apply, false);
+  assert.equal(result.backupDir, path.resolve(backup));
+  for (const rel of [".claude/rules/team-conventions.md", ".claude/skills/team-deploy/SKILL.md", "AGENTS.md", "CLAUDE.md"]) {
+    assert.ok(result.customDeletes.includes(rel), `expected ${rel} flagged as not from the kit`);
+  }
+  assert.deepEqual(
+    result.pruned.map((p) => p.rule).sort(),
+    ["base-ui.md", "i18n.md", "react-hook-form.md", "react-router.md", "zustand.md"],
+  );
+  const report = formatAdoptReport(result);
+  assert.match(report, /^\[DELETE\] \.claude\/agents\/team-reviewer\.md: not from the kit$/m);
+  assert.match(report, /^\[PRUNE\] \.claude\/rules\/zustand\.md: no zustand dependency$/m);
+  assert.match(report, /^\[SKIP\] \.claude\/hooks\/team-hook\.mjs: kept: not a kit hook$/m);
+  assert.match(report, /Nothing was changed\. Re-run with --apply/);
+});
+
+test("adopt-kit apply backs up, replaces Claude and AI-tool docs, merges settings, and is idempotent", (t) => {
+  const { target, backup } = makeBrownfieldRepo(t);
+  const before = snapshotDir(target);
+
+  const result = adoptKit({ targetDir: target, apply: true, backupDir: backup, kitRoot: REPO_ROOT });
+  assert.equal(result.exitCode, 0);
+
+  // Every deleted or overwritten file is in the backup, byte for byte.
+  for (const rel of [
+    ".claude/rules/team-conventions.md",
+    ".claude/skills/team-deploy/SKILL.md",
+    ".claude/agents/team-reviewer.md",
+    "CLAUDE.md",
+    "AGENTS.md",
+    ".cursorrules",
+    ".cursor/rules/style.mdc",
+    ".github/copilot-instructions.md",
+    ".claude/settings.json",
+    ".gitignore",
+  ]) {
+    assert.equal(fs.readFileSync(path.join(backup, ...rel.split("/")), "utf8"), before[rel], `backup of ${rel}`);
+  }
+
+  const after = snapshotDir(target);
+  for (const gone of [
+    ".claude/rules/team-conventions.md",
+    ".claude/skills/team-deploy/SKILL.md",
+    ".claude/agents/team-reviewer.md",
+    "AGENTS.md",
+    ".cursorrules",
+    ".cursor/",
+    ".github/copilot-instructions.md",
+    ".claude/rules/zustand.md",
+    ".claude/skills/adopt-kit/",
+    ".claude/skills/scaffold-react-app/",
+  ]) {
+    assert.equal(gone in after, false, `${gone} should be gone`);
+  }
+  // Personal files, unrelated .github content, and target-only hooks survive.
+  assert.equal(after["CLAUDE.local.md"], before["CLAUDE.local.md"]);
+  assert.equal(after[".claude/settings.local.json"], before[".claude/settings.local.json"]);
+  assert.equal(after[".github/workflows/ci.yml"], before[".github/workflows/ci.yml"]);
+  assert.equal(after[".claude/hooks/team-hook.mjs"], before[".claude/hooks/team-hook.mjs"]);
+  // Kit files are installed, minus pruned rules.
+  for (const rel of [".claude/rules/core-workflow.md", ".claude/rules/zod.md", ".claude/agents/react-reviewer.md", ".claude/skills/audit-diff/scripts/static-scan.mjs", ".claude/hooks/checks/tokenizer.mjs"]) {
+    assert.equal(after[rel], fs.readFileSync(path.join(REPO_ROOT, ...rel.split("/")), "utf8"), `kit file ${rel}`);
+  }
+
+  const claudeMd = after["CLAUDE.md"];
+  assert.match(claudeMd, /^# shop-app$/m);
+  assert.doesNotMatch(claudeMd, /zustand\.md|adopt-kit|scaffold-react-app|Maintaining This Repository|Starter configs/);
+  assert.match(claudeMd, /`\.claude\/rules\/zod\.md`/);
+  assert.match(claudeMd, /## Project Commands\n\nPackage manager: `pnpm`\.\n\n- `pnpm run dev` runs `vite`\n- `pnpm run build` runs `tsc -b && vite build`\n$/);
+  assert.ok(claudeMd.split("\n").length < 150);
+
+  const settings = JSON.parse(after[".claude/settings.json"]);
+  const kitSettings = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, ".claude", "settings.json"), "utf8"));
+  assert.equal(settings.model, "opus");
+  assert.deepEqual(settings.env, { FOO: "1" });
+  assert.deepEqual(settings.permissions.allow, ["Bash(pnpm test)"]);
+  assert.deepEqual(settings.permissions.deny, kitSettings.permissions.deny);
+  const stopCommands = settings.hooks.Stop.flatMap((g) => g.hooks.map((h) => h.command));
+  assert.equal(stopCommands[0], "node .claude/hooks/team-hook.mjs");
+  assert.ok(stopCommands.some((c) => c.includes("stop-verify.mjs")));
+  for (const event of Object.keys(kitSettings.hooks)) assert.ok(Array.isArray(settings.hooks[event]), event);
+
+  assert.equal(after[".gitignore"], "node_modules\nCLAUDE.local.md\n.claude/settings.local.json\n");
+
+  // A second run changes nothing it merged and duplicates nothing.
+  const second = adoptKit({ targetDir: target, apply: true, backupDir: path.join(path.dirname(backup), "backup-2"), kitRoot: REPO_ROOT });
+  assert.equal(second.exitCode, 0);
+  const again = snapshotDir(target);
+  assert.deepEqual(again, after);
+  assert.deepEqual(second.customDeletes, ["CLAUDE.md"]);
+  assert.ok(second.actions.some((a) => a.tag === "SKIP" && a.path === ".claude/settings.json"));
+  assert.ok(second.actions.some((a) => a.tag === "SKIP" && a.path === ".gitignore"));
+});
+
+test("adopt-kit --no-prune keeps every rule and --smoke runs the installed hooks", (t) => {
+  const { target, backup } = makeBrownfieldRepo(t);
+  const result = adoptKit({ targetDir: target, apply: true, prune: false, smoke: true, backupDir: backup, kitRoot: REPO_ROOT });
+  assert.deepEqual(result.pruned, []);
+  assert.ok(fs.existsSync(path.join(target, ".claude", "rules", "zustand.md")));
+  assert.deepEqual(
+    result.smoke.map((s) => [s.name, s.status]),
+    [["session-context", "ok"], ["pre-tool-guard", "ok"], ["post-edit-guard", "ok"]],
+  );
+  assert.equal(result.exitCode, 0);
+  assert.match(formatAdoptReport(result), /^\[SMOKE\] pre-tool-guard: OK /m);
+});
+
+test("adopt-kit refuses unsafe targets before changing anything", (t) => {
+  const { base, target, backup } = makeBrownfieldRepo(t);
+  const before = snapshotDir(target);
+  const refuse = (options, pattern) => {
+    assert.throws(() => adoptKit({ apply: true, backupDir: backup, kitRoot: REPO_ROOT, ...options }), pattern);
+    assert.deepEqual(snapshotDir(target), before);
+    assert.equal(fs.existsSync(backup), false);
+  };
+
+  refuse({ targetDir: path.join(base, "missing") }, /does not exist/);
+  // Overlap checks use throwaway fake kits, so a broken check could never touch this repository.
+  const fakeKit = path.join(base, "fake-kit");
+  writeFixture(fakeKit, { ".claude/settings.json": "{}", "CLAUDE.md": "# Kit\n", "package.json": "{}" });
+  const fakeKitBefore = snapshotDir(fakeKit);
+  for (const kitTarget of [fakeKit, path.join(fakeKit, ".claude")]) {
+    assert.throws(
+      () => adoptKit({ targetDir: kitTarget, apply: true, backupDir: backup, kitRoot: fakeKit }),
+      /is the kit itself or overlaps it/,
+    );
+  }
+  assert.deepEqual(snapshotDir(fakeKit), fakeKitBefore);
+  // A kit nested inside the target is refused too.
+  writeFixture(target, { "vendor/kit/.claude/settings.json": "{}", "vendor/kit/CLAUDE.md": "# Kit\n" });
+  const withKit = snapshotDir(target);
+  assert.throws(
+    () => adoptKit({ targetDir: target, apply: true, backupDir: backup, kitRoot: path.join(target, "vendor", "kit") }),
+    /is the kit itself or overlaps it/,
+  );
+  assert.deepEqual(snapshotDir(target), withKit);
+  fs.rmSync(path.join(target, "vendor"), { recursive: true });
+
+  refuse({ targetDir: target, backupDir: path.join(target, "backup") }, /Backup directory .* is inside the target/);
+  assert.throws(() => adoptKit({ targetDir: target, smoke: true, kitRoot: REPO_ROOT }), /requires `apply`/);
+
+  const noPkg = path.join(base, "no-pkg");
+  fs.mkdirSync(noPkg);
+  assert.throws(() => adoptKit({ targetDir: noPkg, apply: true, backupDir: backup, kitRoot: REPO_ROOT }), /has no package\.json/);
+
+  fs.writeFileSync(path.join(target, ".claude", "settings.json"), "{ not json", "utf8");
+  const broken = snapshotDir(target);
+  assert.throws(
+    () => adoptKit({ targetDir: target, apply: true, backupDir: backup, kitRoot: REPO_ROOT }),
+    /Target \.claude\/settings\.json is not valid JSON/,
+  );
+  assert.deepEqual(snapshotDir(target), broken);
+  assert.equal(fs.existsSync(backup), false);
+
+  // A symlinked .claude/ would make every write land outside the repository.
+  const linked = path.join(base, "linked-app");
+  const shared = path.join(base, "shared-claude");
+  writeFixture(linked, { "package.json": "{}" });
+  writeFixture(shared, { "rules/x.md": "# x\n" });
+  try {
+    fs.symlinkSync(shared, path.join(linked, ".claude"), process.platform === "win32" ? "junction" : "dir");
+  } catch {
+    t.diagnostic("symlink creation unavailable; skipping the symlinked .claude/ refusal");
+    return;
+  }
+  assert.throws(() => adoptKit({ targetDir: linked, apply: true, backupDir: backup, kitRoot: REPO_ROOT }), /`\.claude` is a symlink/);
+  assert.equal(fs.readFileSync(path.join(shared, "rules", "x.md"), "utf8"), "# x\n");
+});
+
+test("adopt-kit settings merge, gitignore merge, and CLI parsing", () => {
+  const kit = {
+    permissions: { deny: ["Read(**/.env)", "Edit(**/yarn.lock)"] },
+    hooks: { Stop: [{ hooks: [{ type: "command", command: "node kit-stop.mjs" }] }] },
+  };
+  const merged = mergeSettings({ permissions: { deny: ["Read(**/.env)"], ask: ["Bash(git push)"] } }, kit);
+  assert.deepEqual(merged.permissions, { deny: ["Read(**/.env)", "Edit(**/yarn.lock)"], ask: ["Bash(git push)"] });
+  assert.deepEqual(mergeSettings(merged, kit), merged);
+  assert.throws(() => mergeSettings([], kit), /must contain a JSON object/);
+  assert.throws(() => mergeSettings({ hooks: { Stop: {} } }, kit), /`hooks\.Stop` must be an array/);
+  assert.throws(() => mergeSettings({ permissions: { deny: "x" } }, kit), /`permissions\.deny` must be an array/);
+
+  assert.deepEqual(mergeGitignore(null), { content: "CLAUDE.local.md\n.claude/settings.local.json\n", added: ["CLAUDE.local.md", ".claude/settings.local.json"] });
+  assert.deepEqual(mergeGitignore("/CLAUDE.local.md\r\n.claude/settings.local.json\r\n").added, []);
+
+  assert.deepEqual(parseAdoptArgs(["../app", "--apply", "--smoke", "--no-prune", "--backup", "bk"]), {
+    targetDir: "../app",
+    apply: true,
+    backupDir: "bk",
+    prune: false,
+    smoke: true,
+  });
+  assert.throws(() => parseAdoptArgs([]), /Usage/);
+  assert.throws(() => parseAdoptArgs(["app", "--smoke"]), /requires `--apply`/);
+  assert.throws(() => parseAdoptArgs(["app", "--backup"]), /requires a directory/);
+  assert.throws(() => parseAdoptArgs(["app", "--force"]), /Unknown option/);
 });
 
 test("add-feature create-slice script generates guardrail-clean vertical slices and rejects collisions", (t) => {
