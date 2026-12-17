@@ -3423,6 +3423,25 @@ test("post-edit-guard warns on placeholder, emoji, and AI-slop UI copy", () => {
     [2, "no-emoji-in-ui-copy"],
     [2, "no-ai-slop-copy"],
   ]);
+
+  // Headline and error-copy clichés; near misses ("Unlock your account", "Elevated access") stay clean
+  const cliches = [
+    "export const Hero = () => (",
+    "  <section>",
+    "    <h1>Unlock your full potential</h1>",
+    "    <h2>Elevate your workflow</h2>",
+    "    <p>Don’t take our word for it</p>",
+    `    <Alert title="It's not you, it's us" />`,
+    "    <p>Unlock your account to continue</p>",
+    "    <p>Elevated access is required</p>",
+    "  </section>",
+    ");",
+  ].join("\n");
+  const clicheHits = evaluatePostEdit("src/features/landing/Hero.tsx", cliches).warnings.filter(
+    (w) => w.ruleId === "no-ai-slop-copy",
+  );
+  assert.deepEqual(clicheHits.map((w) => w.line), [3, 4, 5, 6]);
+  assert.match(clicheHits[3].remediation, /Couldn't save/);
 });
 
 test("post-edit-guard blocks the legacy Base UI package and gates headless-library warnings on Base UI hosts", (t) => {

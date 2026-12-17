@@ -27,7 +27,7 @@ const PLACEHOLDER_COPY_RE =
 const EMOJI_RE = /\p{Emoji_Presentation}|\p{Extended_Pictographic}️/u;
 // Multi-word stock phrases only: single buzzwords ("seamless") have legitimate uses and are left to review.
 const AI_SLOP_COPY_RE =
-  /\bunlock the (?:full )?(?:power|potential)\b|\btake [^.!?]{1,30}? to the next level\b|\blook no further\b|\bin today['’]s (?:fast[- ]paced|digital)\b|\bharness the power\b|\b(?:oops|whoops|uh[- ]oh)\b|\bsuccessfully!/i;
+  /\bunlock (?:the|your) (?:full )?(?:power|potential)\b|\belevate your\b|\btake [^.!?]{1,30}? to the next level\b|\blook no further\b|\bin today['’]s (?:fast[- ]paced|digital)\b|\bharness the power\b|\bdon['’]t take our word for it\b|\bit['’]s not you,? it['’]s us\b|\b(?:oops|whoops|uh[- ]oh)\b|\bsuccessfully!/i;
 
 /**
  * Literal user-visible text on one JSX line, with `{expressions}` removed: what an i18n catalog should own.
@@ -82,7 +82,7 @@ function visibleTextOnLine(codeLines, i, { isJsxTsx, inTextRun }) {
  * @returns {string}
  */
 function slopRemediation(phrase) {
-  if (/^(?:oops|whoops|uh)/i.test(phrase)) {
+  if (/^(?:oops|whoops|uh|it['’]s not you)/i.test(phrase)) {
     return "Say what happened and how to fix it (\"Couldn't save the invoice. Check your connection and try again.\").";
   }
   if (/successfully/i.test(phrase)) {
