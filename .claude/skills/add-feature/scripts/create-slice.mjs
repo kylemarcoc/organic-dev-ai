@@ -94,6 +94,9 @@ export function parseSliceArgs(argv) {
 
 function buildSliceFiles({ featureName, pascalName, camelName, withHooks, withLib }) {
   const base = `src/features/${featureName}`;
+  // Human-readable copy: `user-profile` -> "user profile" / "User profile".
+  const label = featureName.replace(/-/g, " ");
+  const heading = label[0].toUpperCase() + label.slice(1);
   const files = new Map();
 
   files.set(
@@ -168,56 +171,145 @@ export function useCreate${pascalName}Mutation() {
   );
 
   files.set(
+    `${base}/components/Create${pascalName}Form.tsx`,
+    `import { type SubmitEvent, useId, useState } from "react";
+import { useCreate${pascalName}Mutation } from "../api/${featureName}.mutations";
+import { create${pascalName}InputSchema } from "../api/${featureName}.schemas";
+
+// One field, so plain React state is enough; move to React Hook Form + zodResolver as fields grow.
+export function Create${pascalName}Form() {
+  const inputId = useId();
+  const errorId = useId();
+  const [fieldError, setFieldError] = useState<string | null>(null);
+  const mutation = useCreate${pascalName}Mutation();
+
+  function handleSubmit(event: SubmitEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const parsed = create${pascalName}InputSchema.safeParse({ title: new FormData(form).get("title") });
+    if (!parsed.success) {
+      setFieldError(parsed.error.issues[0]?.message ?? "Enter a title.");
+      return;
+    }
+    setFieldError(null);
+    mutation.mutate(parsed.data, {
+      onSuccess: () => {
+        form.reset();
+      },
+    });
+  }
+
+  const errorMessage =
+    fieldError ?? (mutation.isError ? "Couldn't add the ${label}. Try again." : null);
+
+  return (
+    <form onSubmit={handleSubmit} noValidate className="mt-6 flex flex-wrap items-end gap-3">
+      <div className="flex min-w-0 grow flex-col">
+        <label htmlFor={inputId} className="text-sm font-medium text-ink">
+          Title
+        </label>
+        <input
+          id={inputId}
+          name="title"
+          type="text"
+          autoComplete="off"
+          aria-invalid={fieldError !== null}
+          aria-describedby={errorMessage ? errorId : undefined}
+          className="mt-1 rounded-md border border-border bg-surface px-3 py-2 text-base text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+        />
+      </div>
+      <button
+        type="submit"
+        disabled={mutation.isPending}
+        className="rounded-md bg-accent px-4 py-2 text-sm font-medium text-accent-ink transition-colors disabled:opacity-60 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        {mutation.isPending ? "Adding ${label}..." : "Add ${label}"}
+      </button>
+      {errorMessage ? (
+        <p id={errorId} role="alert" className="w-full text-sm text-danger">
+          {errorMessage}
+        </p>
+      ) : null}
+    </form>
+  );
+}
+`,
+  );
+
+  files.set(
     `${base}/components/${pascalName}View.tsx`,
     `import { useQuery } from "@tanstack/react-query";
 import { ${camelName}Queries } from "../api/${featureName}.queries";
+import { Create${pascalName}Form } from "./Create${pascalName}Form";
 
-export function ${pascalName}View() {
-  const { data, isPending, isError, error, refetch } = useQuery(${camelName}Queries.list());
+const skeletonRowClass =
+  "h-11 animate-pulse border-b border-border bg-surface-subtle last:border-b-0 motion-reduce:animate-none";
+
+function ${pascalName}List() {
+  const { data, isPending, isError, isFetching, refetch } = useQuery(${camelName}Queries.list());
 
   if (isPending) {
+    // Skeleton rows reserve the list's height so the page does not shift when data arrives.
     return (
-      <section aria-busy="true" className="mx-auto max-w-3xl px-4 py-8">
-        <p className="text-sm text-muted">Loading ${featureName}...</p>
-      </section>
+      <div aria-busy="true" className="mt-6">
+        <span className="sr-only">Loading ${label}</span>
+        <div className="overflow-hidden rounded-lg border border-border">
+          <div className={skeletonRowClass} />
+          <div className={skeletonRowClass} />
+          <div className={skeletonRowClass} />
+        </div>
+      </div>
     );
   }
 
   if (isError) {
+    // Never render the raw error: its message can carry URLs, status codes, or server text.
     return (
-      <section role="alert" className="mx-auto max-w-3xl px-4 py-8">
+      <div role="alert" className="mt-6 rounded-lg border border-border p-4">
         <p className="text-sm text-danger">
-          {error instanceof Error ? error.message : "Failed to load ${featureName}."}
+          Couldn't load the ${label} list. Check your connection and try again.
         </p>
         <button
           type="button"
+          disabled={isFetching}
           onClick={() => {
             void refetch();
           }}
-          className="mt-3 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+          className="mt-3 rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-accent-ink transition-colors disabled:opacity-60 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
         >
-          Retry
+          Try again
         </button>
-      </section>
+      </div>
+    );
+  }
+
+  if (data.length === 0) {
+    return (
+      <p className="mt-6 text-sm text-muted">
+        No ${label} items yet. Add the first one with the form above.
+      </p>
     );
   }
 
   return (
+    <ul className="mt-6 divide-y divide-border rounded-lg border border-border">
+      {data.map((item) => (
+        <li key={item.id} className="px-4 py-3 text-sm break-words text-ink">
+          {item.title}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function ${pascalName}View() {
+  return (
     <section aria-labelledby="${featureName}-heading" className="mx-auto max-w-3xl px-4 py-8">
       <h1 id="${featureName}-heading" className="text-2xl font-bold text-ink">
-        ${pascalName}
+        ${heading}
       </h1>
-      {data.length === 0 ? (
-        <p className="mt-4 text-sm text-muted">No items yet.</p>
-      ) : (
-        <ul className="mt-4 divide-y divide-border rounded-lg border border-border">
-          {data.map((item) => (
-            <li key={item.id} className="px-4 py-3 text-sm text-ink">
-              {item.title}
-            </li>
-          ))}
-        </ul>
-      )}
+      <Create${pascalName}Form />
+      <${pascalName}List />
     </section>
   );
 }
@@ -227,34 +319,65 @@ export function ${pascalName}View() {
   files.set(
     `${base}/${pascalName}View.test.tsx`,
     `import { screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { delay, http, HttpResponse } from "msw";
+import { describe, expect, it } from "vitest";
+import { server } from "../../../tests/msw/server";
 import { renderWithProviders } from "../../../tests/test-utils";
+import { type ${pascalName}Item, create${pascalName}InputSchema } from "./api/${featureName}.schemas";
 import { ${pascalName}View } from "./components/${pascalName}View";
 
+const ENDPOINT = "/api/${featureName}";
+
 describe("${pascalName}View", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
+  it("shows a loading state while the list is pending", async () => {
+    server.use(
+      http.get(ENDPOINT, async () => {
+        await delay("infinite");
+        return HttpResponse.json([]);
+      }),
+    );
+    renderWithProviders(<${pascalName}View />);
+    expect(await screen.findByText("Loading ${label}")).toBeInTheDocument();
+  });
+
+  it("explains the empty state and points to the create form", async () => {
+    server.use(http.get(ENDPOINT, () => HttpResponse.json([])));
+    renderWithProviders(<${pascalName}View />);
+    expect(await screen.findByText(/No ${label} items yet/)).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Title" })).toBeInTheDocument();
   });
 
   it("renders fetched items", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify([{ id: "1", title: "First item" }]), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      }),
-    );
-
+    server.use(http.get(ENDPOINT, () => HttpResponse.json([{ id: "1", title: "First item" }])));
     renderWithProviders(<${pascalName}View />);
     expect(await screen.findByText("First item")).toBeInTheDocument();
   });
 
-  it("renders an error alert when loading fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response("Server error", { status: 500 }),
-    );
-
+  it("shows a retryable error without leaking server details", async () => {
+    server.use(http.get(ENDPOINT, () => new HttpResponse("Internal error", { status: 500 })));
     renderWithProviders(<${pascalName}View />);
-    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    const alert = await screen.findByRole("alert");
+    expect(alert).not.toHaveTextContent(/500|Internal error/);
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("adds an item and refreshes the list", async () => {
+    const user = userEvent.setup();
+    let items: ${pascalName}Item[] = [];
+    server.use(
+      http.get(ENDPOINT, () => HttpResponse.json(items)),
+      http.post(ENDPOINT, async ({ request }) => {
+        const input = create${pascalName}InputSchema.parse(await request.json());
+        const created = { id: String(items.length + 1), title: input.title };
+        items = [...items, created];
+        return HttpResponse.json(created, { status: 201 });
+      }),
+    );
+    renderWithProviders(<${pascalName}View />);
+    await user.type(await screen.findByRole("textbox", { name: "Title" }), "New item");
+    await user.click(screen.getByRole("button", { name: "Add ${label}" }));
+    expect(await screen.findByText("New item")).toBeInTheDocument();
   });
 });
 `,
@@ -278,8 +401,13 @@ export function use${pascalName}() {
       `${base}/lib/${featureName}.helpers.ts`,
       `import type { ${pascalName}Item } from "../api/${featureName}.schemas";
 
-export function sort${pascalName}Items(items: readonly ${pascalName}Item[]): ${pascalName}Item[] {
-  return [...items].sort((a, b) => a.title.localeCompare(b.title));
+/** Sorts by title in the user's active locale (pass the i18n locale, not the browser default). */
+export function sort${pascalName}Items(
+  items: readonly ${pascalName}Item[],
+  locale: string,
+): ${pascalName}Item[] {
+  const collator = new Intl.Collator(locale, { sensitivity: "base", numeric: true });
+  return [...items].sort((a, b) => collator.compare(a.title, b.title));
 }
 `,
     );

@@ -21,7 +21,7 @@ paths:
 ## Runtime Boundaries
 - Types vanish at runtime: validate untrusted input (API responses, URL params, `JSON.parse`, `localStorage`, env vars) at the boundary before trusting its shape.
 - Model multi-state flows (loading/error/ready, result types) as discriminated unions, not bags of optional booleans.
-- Format dates, times, numbers, and plurals with explicit `Intl.DateTimeFormat`, `Intl.NumberFormat`, and `Intl.PluralRules`/ICU messages; avoid `new Date("YYYY-MM-DD")` and `toISOString().slice(0, 10)` local-vs-UTC off-by-one bugs, compute currency in integer minor units, and never concatenate translated UI string fragments.
+- Format dates, times, numbers, and plurals with explicit `Intl.DateTimeFormat`, `Intl.NumberFormat`, and `Intl.PluralRules`/ICU messages; avoid `new Date("YYYY-MM-DD")` and `toISOString().slice(0, 10)` local-vs-UTC off-by-one bugs, compute currency in integer minor units, and never concatenate translated UI string fragments. Pass the app's active locale to `Intl` APIs and `localeCompare`/`Intl.Collator` (`i18n.md`), never an implicit browser default or a hardcoded `"en-US"` in a localized app.
 
 ## Immutability & Module Hygiene
 - Default to `const` and pure transformations; never mutate parameters or shared state in place.

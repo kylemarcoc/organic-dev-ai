@@ -21,6 +21,8 @@
  *   --root <dir>            Repository directory used to find Playwright (default: cwd). Trusted input:
  *                           the scan imports Playwright from that directory's node_modules.
  *   --allow-remote          Allow a non-loopback --url (LAN, preview deploy); only for hosts you trust
+ *   --axe                   Also run WCAG 2.2 AA axe scans per route and viewport with the repo's own
+ *                           `@axe-core/playwright` (prints a [NOTE] and skips axe when it is not installed)
  *   --json                  Print the result as JSON instead of a text report
  *
  * Checks per route and viewport (widths below 1024px are emulated as touch devices):
@@ -29,6 +31,8 @@
  *   [WARN]  viewport-element-overflow Outermost element whose box crosses the viewport edge
  *   [WARN]  viewport-small-target     Visible interactive element under 24x24px (WCAG 2.5.8)
  *   [WARN]  viewport-route-error      Route answered with HTTP 4xx/5xx
+ *   [BLOCK] axe-<rule>                With --axe: critical or serious WCAG violation
+ *   [WARN]  axe-<rule>                With --axe: moderate or minor WCAG violation
  *
  * Exit codes: 0 = no blocking findings (or skipped), 1 = blocking findings, 2 = usage or load error.
  */
@@ -52,6 +56,8 @@ const MAX_ITEMS_PER_CHECK = 10;
 const NAV_TIMEOUT_MS = 30_000;
 const SETTLE_TIMEOUT_MS = 5_000;
 const PLAYWRIGHT_PACKAGES = ["@playwright/test", "playwright", "playwright-core"];
+const AXE_PACKAGE = "@axe-core/playwright";
+export const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 /** Error raised for bad arguments or an unreachable server (exit code 2). */
 export class ViewportScanUsageError extends Error {}
@@ -59,7 +65,7 @@ export class ViewportScanUsageError extends Error {}
 /**
  * Parses CLI arguments.
  * @param {string[]} argv
- * @returns {{ baseUrl: string, routes: string[], viewports: number[], outDir: string | null, rootDir: string, json: boolean, allowRemote: boolean }}
+ * @returns {{ baseUrl: string, routes: string[], viewports: number[], outDir: string | null, rootDir: string, json: boolean, allowRemote: boolean, axe: boolean }}
  */
 export function parseViewportArgs(argv) {
   let baseUrl = null;
@@ -69,6 +75,7 @@ export function parseViewportArgs(argv) {
   let rootDir = process.cwd();
   let json = false;
   let allowRemote = false;
+  let axe = false;
 
   const takeValue = (i, flag) => {
     const value = argv[i + 1];
@@ -82,6 +89,8 @@ export function parseViewportArgs(argv) {
       json = true;
     } else if (arg === "--allow-remote") {
       allowRemote = true;
+    } else if (arg === "--axe") {
+      axe = true;
     } else if (arg === "--url") {
       baseUrl = takeValue(i, arg);
       i += 1;
@@ -109,7 +118,7 @@ export function parseViewportArgs(argv) {
   }
   for (const route of finalRoutes) resolveRouteUrl(base, route);
 
-  return { baseUrl: base, routes: [...new Set(finalRoutes)], viewports, outDir, rootDir, json, allowRemote };
+  return { baseUrl: base, routes: [...new Set(finalRoutes)], viewports, outDir, rootDir, json, allowRemote, axe };
 }
 
 /**
@@ -216,6 +225,58 @@ export function findLocalPlaywright(rootDir) {
     return false;
   });
   return found;
+}
+
+/**
+ * Finds the target repository's own `@axe-core/playwright` next to (or above) its Playwright install.
+ * @param {string} rootDir
+ * @returns {string | null} directory whose node_modules holds the package
+ */
+export function findLocalAxe(rootDir) {
+  const start = path.resolve(rootDir);
+  const git = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: start, encoding: "utf8", timeout: 10_000 });
+  const stopDir = git.status === 0 && git.stdout.trim() ? path.resolve(git.stdout.trim()) : start;
+  let found = null;
+  findNearestUp(start, stopDir, (dir) => {
+    if (fs.existsSync(path.join(dir, "node_modules", ...AXE_PACKAGE.split("/"), "package.json"))) {
+      found = dir;
+      return true;
+    }
+    return false;
+  });
+  return found;
+}
+
+/**
+ * Imports `AxeBuilder` from the target repository's install.
+ * @param {string} baseDir
+ */
+export async function loadAxeBuilder(baseDir) {
+  const require = createRequire(path.join(baseDir, "package.json"));
+  const mod = await import(pathToFileURL(require.resolve(AXE_PACKAGE)).href);
+  const AxeBuilder = mod.default?.default ?? mod.default ?? mod.AxeBuilder;
+  if (typeof AxeBuilder !== "function") {
+    throw new ViewportScanUsageError(`\`${AXE_PACKAGE}\` does not export AxeBuilder.`);
+  }
+  return AxeBuilder;
+}
+
+/**
+ * Maps axe violations to findings: critical/serious block, moderate/minor warn.
+ * @param {Array<{ id: string, impact?: string | null, help: string, helpUrl?: string, nodes: Array<{ target: unknown[] }> }>} violations
+ */
+export function classifyAxeViolations(violations) {
+  return violations.map((v) => {
+    const first = v.nodes[0]?.target?.map(String).join(" ") ?? "";
+    return {
+      severity: v.impact === "critical" || v.impact === "serious" ? "block" : "warn",
+      ruleId: `axe-${v.id}`,
+      sourceRule: "accessibility.md",
+      key: v.id,
+      message: `${v.help} (${v.nodes.length} element(s)${first ? `, e.g. \`${first.slice(0, 80)}\`` : ""}).`,
+      remediation: `Fix per ${v.helpUrl ?? "the axe rule docs"} and the matching bullet in \`accessibility.md\`.`,
+    };
+  });
 }
 
 /**
@@ -436,8 +497,10 @@ function isMissingBrowserError(err) {
  * Runs the scan with a Playwright `chromium` browser type.
  * @param {ReturnType<typeof parseViewportArgs>} options
  * @param {{ launch: Function }} chromium
+ * @param {{ AxeBuilder?: any }} [extras] `AxeBuilder` enables the --axe scans
  */
-export async function runViewportScan(options, chromium) {
+export async function runViewportScan(options, chromium, extras = {}) {
+  const { AxeBuilder } = extras;
   let browser;
   try {
     browser = await chromium.launch({ headless: true });
@@ -501,6 +564,10 @@ export async function runViewportScan(options, chromium) {
                   await page.evaluate(collectPageMetrics, { minTarget: MIN_TARGET_PX, maxItems: MAX_ITEMS_PER_CHECK }),
                   { width, mobile },
                 );
+          if (AxeBuilder && status < 400) {
+            const axeResult = await new AxeBuilder({ page }).withTags(AXE_TAGS).analyze();
+            findings.push(...classifyAxeViolations(axeResult.violations ?? []));
+          }
 
           for (const f of findings) {
             const groupKey = `${route}\0${f.ruleId}\0${f.key}`;
@@ -530,6 +597,7 @@ export async function runViewportScan(options, chromium) {
     outDir,
     findings,
     screenshots,
+    notes: [],
     blockingCount: findings.filter((f) => f.severity === "block").length,
     warningCount: findings.filter((f) => f.severity === "warn").length,
   };
@@ -553,6 +621,9 @@ export function formatViewportReport(result) {
   for (const s of result.screenshots) {
     lines.push(`[SCREENSHOT] ${s.route} @${s.width}px: ${s.path}`);
   }
+  for (const note of result.notes ?? []) {
+    lines.push(`[NOTE] ${note}`);
+  }
   return `${lines.join("\n")}\n`;
 }
 
@@ -569,12 +640,20 @@ function isDirectExecution() {
 async function main() {
   const options = parseViewportArgs(process.argv.slice(2));
   const located = findLocalPlaywright(options.rootDir);
+  let AxeBuilder;
+  let axeNote = null;
+  if (located && options.axe) {
+    const axeDir = findLocalAxe(options.rootDir);
+    if (axeDir) AxeBuilder = await loadAxeBuilder(axeDir);
+    else axeNote = `--axe skipped: \`${AXE_PACKAGE}\` is not installed in the target repo (\`npm i -D ${AXE_PACKAGE}\`).`;
+  }
   const result = located
-    ? await runViewportScan(options, await loadChromium(located))
+    ? await runViewportScan(options, await loadChromium(located), { AxeBuilder })
     : {
         skipped: true,
         reason: "no local Playwright install found (`@playwright/test`, `playwright`, or `playwright-core`). Add `@playwright/test` as a devDependency of the target repo to enable rendered checks.",
       };
+  if (axeNote && !result.skipped) result.notes.push(axeNote);
   process.stdout.write(options.json ? `${JSON.stringify(result, null, 2)}\n` : formatViewportReport(result));
   return result.skipped ? 0 : result.blockingCount > 0 ? 1 : 0;
 }

@@ -31,6 +31,7 @@ import {
   scanFiles,
 } from "../.claude/skills/audit-diff/scripts/static-scan.mjs";
 import {
+  classifyAxeViolations,
   classifyPageMetrics,
   collectPageMetrics,
   DEFAULT_VIEWPORTS,
@@ -42,12 +43,14 @@ import {
 } from "../.claude/skills/check-responsive/scripts/viewport-scan.mjs";
 import {
   classifySurfaces,
+  findUndocumentedEnvKeys,
   formatPreflightReport,
   normalizeRange,
   parseReleaseArgs,
   runReleasePreflight,
 } from "../.claude/skills/prepare-release/scripts/release-preflight.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
+import { clearHostVersionCache, hostMajor, parseRangeMajor } from "../.claude/hooks/checks/host-versions.mjs";
 import { validateRepository } from "./validate-rules.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -2107,10 +2110,41 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   const plainPkg = JSON.parse(fs.readFileSync(path.join(plainDir, "package.json"), "utf8"));
   assert.ok(plainPkg.devDependencies["@types/node"], "@types/node is required by vite/vitest/playwright configs");
 
-  // noUnusedParameters-safe error boundary that does not swallow errors
+  // Errors are reported once through the shared seam: React root callbacks, query/mutation caches, window
   const providers = fs.readFileSync(path.join(plainDir, "src", "app", "providers.tsx"), "utf8");
   assert.doesNotMatch(providers, /componentDidCatch\(_/);
-  assert.match(providers, /console\.error\(/);
+  assert.match(providers, /new QueryCache\(\{\s*onError/);
+  assert.match(providers, /retry: \(failureCount, error\) => failureCount < 3 && isRetryableError\(error\)/);
+  const reportError = fs.readFileSync(path.join(plainDir, "src", "shared", "lib", "report-error.ts"), "utf8");
+  assert.match(reportError, /console\.error\(/);
+  const mainTsx = fs.readFileSync(path.join(plainDir, "src", "main.tsx"), "utf8");
+  for (const needle of ["vite:preloadError", "unhandledrejection", "onCaughtError", "onUncaughtError"]) {
+    assert.ok(mainTsx.includes(needle), `main.tsx must handle ${needle}`);
+  }
+
+  // http.ts implements the error-handling.md contract: typed ApiError, 204/empty bodies, timeouts, FormData
+  const httpTs = fs.readFileSync(path.join(plainDir, "src", "shared", "api", "http.ts"), "utf8");
+  assert.match(httpTs, /export class ApiError extends Error/);
+  assert.match(httpTs, /AbortSignal\.any\(/);
+  assert.match(httpTs, /AbortSignal\.timeout\(/);
+  assert.match(httpTs, /body instanceof FormData/);
+  assert.match(httpTs, /response\.text\(\)/);
+  assert.doesNotMatch(httpTs, /failed with status/);
+
+  // Test harness: MSW + vitest-axe wired in setup; ES2023 lib so `.toSorted()` (react-vite.md) typechecks
+  assert.ok(plainPkg.devDependencies.msw, "scaffold must install msw");
+  assert.ok(plainPkg.devDependencies["vitest-axe"], "scaffold must install vitest-axe");
+  const setupTs = fs.readFileSync(path.join(plainDir, "tests", "setup.ts"), "utf8");
+  assert.match(setupTs, /server\.listen\(\{ onUnhandledRequest: "error" \}\)/);
+  assert.match(setupTs, /server\.resetHandlers\(\)/);
+  assert.ok(fs.existsSync(path.join(plainDir, "tests", "msw", "handlers.ts")));
+  assert.ok(tsconfig.compilerOptions.lib.includes("ES2023"));
+
+  // Playwright covers the 320px floor, and dark mode overrides the same tokens
+  const playwrightConfig = fs.readFileSync(path.join(plainDir, "playwright.config.ts"), "utf8");
+  assert.match(playwrightConfig, /name: "mobile-320"/);
+  assert.ok(fs.existsSync(path.join(plainDir, "e2e", "responsive.spec.ts")));
+  assert.match(fs.readFileSync(path.join(plainDir, "index.html"), "utf8"), /<title>demo-app<\/title>/);
 
   // Fallback ESLint config (kit without templates/) must also disable type-aware rules for JS files
   const bareKit = makeTempDir(t, "organic-bare-kit-");
@@ -2128,6 +2162,8 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   assert.doesNotMatch(dialogWrapper, /data-\[state=/);
   const indexCss = fs.readFileSync(path.join(plainDir, "src", "styles", "index.css"), "utf8");
   assert.match(indexCss, /isolation:\s*isolate/);
+  assert.match(indexCss, /color-scheme: light dark/);
+  assert.match(indexCss, /@media \(prefers-color-scheme: dark\)/);
 
   // axe ships by default so the a11y rules' required E2E check is runnable out of the box
   assert.ok(plainPkg.devDependencies["@axe-core/playwright"], "scaffold must install @axe-core/playwright");
@@ -2188,6 +2224,15 @@ test("scaffold-react-app script generates a guardrail-clean workspace (with and 
   assert.match(routerProviders, /^import \{ MotionProvider \} from "@\/shared\/ui\/MotionProvider";$/m);
   assert.match(routerProviders, /<MotionProvider>\{children\}<\/MotionProvider>/);
   assert.match(fs.readFileSync(path.join(routerDir, "CLAUDE.md"), "utf8"), /MotionProvider\.tsx/);
+  const routerTable = fs.readFileSync(path.join(routerDir, "src", "app", "router.tsx"), "utf8");
+  assert.match(routerTable, /ErrorBoundary: RouteErrorBoundary/);
+  assert.match(routerTable, /path: "\*"/);
+  const rootLayout = fs.readFileSync(path.join(routerDir, "src", "app", "RootLayout.tsx"), "utf8");
+  assert.match(rootLayout, /<ScrollRestoration \/>/);
+  assert.match(rootLayout, /href="#main"/);
+  assert.match(fs.readFileSync(path.join(routerDir, "tests", "test-utils.tsx"), "utf8"), /createMemoryRouter/);
+  // Routes render their own <title>, so index.html must not add a second one (seo.md)
+  assert.doesNotMatch(fs.readFileSync(path.join(routerDir, "index.html"), "utf8"), /<title>/);
   for (const relPath of routerRes.createdFiles) {
     const absPath = path.join(routerDir, relPath);
     const check = evaluatePostEdit(absPath, fs.readFileSync(absPath, "utf8"));
@@ -2206,7 +2251,7 @@ test("add-feature create-slice script generates guardrail-clean vertical slices 
     dryRun: true,
   });
   assert.equal(dry.pascalName, "UserProfile");
-  assert.equal(dry.createdFiles.length, 5);
+  assert.equal(dry.createdFiles.length, 6);
   assert.equal(fs.existsSync(path.join(dir, "src")), false);
 
   // Full slice with optional hooks & lib
@@ -2216,7 +2261,17 @@ test("add-feature create-slice script generates guardrail-clean vertical slices 
     withHooks: true,
     withLib: true,
   });
-  assert.equal(res.createdFiles.length, 7);
+  assert.equal(res.createdFiles.length, 8);
+  // 4-state view with user-safe error copy, MSW-based tests, and a locale-aware sort helper
+  const view = fs.readFileSync(path.join(dir, "src", "features", "user-profile", "components", "UserProfileView.tsx"), "utf8");
+  assert.doesNotMatch(view, /error\.message/);
+  assert.match(view, /aria-busy="true"/);
+  assert.match(view, /Add the first one/);
+  const sliceTest = fs.readFileSync(path.join(dir, "src", "features", "user-profile", "UserProfileView.test.tsx"), "utf8");
+  assert.match(sliceTest, /from "msw"/);
+  assert.doesNotMatch(sliceTest, /vi\.spyOn\(globalThis, "fetch"\)/);
+  assert.equal((sliceTest.match(/^\s*it\(/gm) ?? []).length, 5);
+  assert.match(fs.readFileSync(path.join(dir, "src", "features", "user-profile", "lib", "user-profile.helpers.ts"), "utf8"), /Intl\.Collator\(locale/);
   for (const relPath of res.createdFiles) {
     const absPath = path.join(dir, relPath);
     assert.ok(fs.existsSync(absPath), `Expected generated file ${relPath}`);
@@ -2446,11 +2501,12 @@ test("post-edit-guard enforces extended React 19, TanStack v5, Router v8, A11y, 
     {
       name: "demo-app",
       dependencies: {
-        "react-router-dom": "^6.28.0",
+        "react-router-dom": "^7.6.0",
         moment: "^2.30.1",
         lodash: "^4.17.21",
         "@hookform/resolvers": "^3.9.0",
         zod: "^4.0.0",
+        "framer-motion": "^12.0.0",
       },
     },
     null,
@@ -2458,7 +2514,10 @@ test("post-edit-guard enforces extended React 19, TanStack v5, Router v8, A11y, 
   );
   const pkgRes = evaluatePostEdit("package.json", badPkgJson);
   assert.equal(pkgRes.blocking.length, 0);
-  assert.equal(pkgRes.warnings.length, 4);
+  assert.equal(pkgRes.warnings.length, 5);
+  // v6 apps legitimately depend on react-router-dom (follow the installed major)
+  const v6PkgRes = evaluatePostEdit("package.json", JSON.stringify({ dependencies: { "react-router-dom": "^6.28.0" } }, null, 2));
+  assert.deepEqual(v6PkgRes.warnings, []);
   assert.ok(pkgRes.warnings.every((w) => w.ruleId === "no-legacy-package-in-pkg-json"));
 
   const cleanPkgJson = JSON.stringify(
@@ -4755,4 +4814,178 @@ test("post-edit-guard warns on dead controls (empty onClick, bare href=\"#\") in
     .warnings.filter((w) => w.ruleId === "no-dead-control")
     .map((w) => w.line);
   assert.deepEqual(ignoredLines, [4, 6, 9]);
+});
+
+// ============================================================================
+// Stack hygiene, HTML, i18n, version gating, env-key drift & axe classification
+// ============================================================================
+
+test("post-edit-guard warns on test fetch stubs, raw dark: shades, React.FC, param casts, focus refetch, framer-motion, sockets, and missing preloadError", () => {
+  const ids = (res) => res.warnings.map((f) => f.ruleId);
+
+  const spyTest = [
+    'import { vi } from "vitest";',
+    'vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response("[]"));',
+    'vi.mock("@tanstack/react-query");',
+  ].join("\n");
+  assert.deepEqual(ids(evaluatePostEdit("src/features/a/A.test.tsx", spyTest)), ["no-fetch-spy-in-tests", "no-fetch-spy-in-tests"]);
+
+  const darkView = 'export function A() {\n  return <div className="bg-surface dark:bg-gray-900 md:dark:text-white">x</div>;\n}\n';
+  assert.deepEqual(ids(evaluatePostEdit("src/features/a/components/A.tsx", darkView)), ["no-raw-dark-variant"]);
+  assert.deepEqual(ids(evaluatePostEdit("src/features/a/components/B.tsx", 'export function B() {\n  return <div className="dark:bg-surface">x</div>;\n}\n')), []);
+
+  const fcView = 'import type React from "react";\nexport const A: React.FC<{ title: string }> = ({ title }) => <h2>{title}</h2>;\n';
+  assert.ok(ids(evaluatePostEdit("src/features/a/components/A.tsx", fcView)).includes("no-react-fc"));
+
+  const paramView = [
+    'import { useParams, useSearchParams } from "react-router";',
+    "export function A() {",
+    "  const id = useParams().id as string;",
+    "  const [params] = useSearchParams();",
+    '  const tab = params.get("tab")!;',
+    "  return <p>{id}{tab}</p>;",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit("src/app/routes/A.tsx", paramView).warnings.filter((f) => f.ruleId === "no-unvalidated-route-param").map((f) => f.line),
+    [3, 5],
+  );
+
+  const providers = [
+    'import { QueryClient } from "@tanstack/react-query";',
+    "export const client = new QueryClient({ defaultOptions: { queries: { refetchOnWindowFocus: false } } });",
+  ].join("\n");
+  assert.deepEqual(ids(evaluatePostEdit("src/app/query-client.ts", providers)), ["no-global-refetch-on-focus-disabled"]);
+
+  const motionImport = 'import { motion } from "framer-motion";\nexport const Box = motion.div;\n';
+  assert.ok(ids(evaluatePostEdit("src/shared/ui/Box.ts", motionImport)).includes("no-framer-motion-import"));
+
+  const socketView = [
+    'import { useEffect } from "react";',
+    "export function Feed() {",
+    "  useEffect(() => {",
+    '    const ws = new WebSocket("wss://example.test/feed");',
+    "    return () => {",
+    "      ws.close();",
+    "    };",
+    "  }, []);",
+    "  return null;",
+    "}",
+  ].join("\n");
+  assert.ok(ids(evaluatePostEdit("src/features/feed/components/Feed.tsx", socketView)).includes("no-socket-in-component"));
+
+  const entry = 'import { createRoot } from "react-dom/client";\nimport { App } from "./App";\ncreateRoot(document.body).render(<App />);\n';
+  assert.deepEqual(ids(evaluatePostEdit("src/main.tsx", entry)), ["no-missing-preload-error-handler"]);
+  const guardedEntry = `window.addEventListener("vite:preloadError", () => {\n  window.location.reload();\n});\n${entry}`;
+  assert.deepEqual(ids(evaluatePostEdit("src/main.tsx", guardedEntry)), []);
+});
+
+test("post-edit-guard warns on inline scripts and a missing html lang in index.html", () => {
+  const html = [
+    "<!doctype html>",
+    "<html>",
+    "  <head>",
+    '    <meta name="viewport" content="width=device-width, initial-scale=1" />',
+    "    <script>document.documentElement.dataset.theme = localStorage.theme;</script>",
+    '    <script type="application/ld+json">{"@context":"https://schema.org"}</script>',
+    "  </head>",
+    '  <body><script type="module" src="/src/main.tsx"></script></body>',
+    "</html>",
+  ].join("\n");
+  const res = evaluatePostEdit("index.html", html);
+  assert.deepEqual(
+    res.warnings.map((f) => ({ ruleId: f.ruleId, line: f.line })),
+    [
+      { ruleId: "no-inline-script", line: 5 },
+      { ruleId: "no-missing-html-lang", line: 2 },
+    ],
+  );
+  const clean = html.replace("<html>", '<html lang="en">').replace(/ {4}<script>.*<\/script>\n/, "");
+  assert.deepEqual(evaluatePostEdit("index.html", clean).warnings, []);
+});
+
+test("post-edit-guard gates hardcoded-string warnings on i18n hosts and target-major checks on installed majors", (t) => {
+  clearHostVersionCache();
+  const i18nDir = makeTempDir(t, "organic-i18n-");
+  fs.writeFileSync(path.join(i18nDir, "package.json"), JSON.stringify({ dependencies: { "react-i18next": "^16.0.0" } }));
+  const view = [
+    'import { useTranslation } from "react-i18next";',
+    "export function Save() {",
+    "  const { t } = useTranslation();",
+    "  return (",
+    "    <div>",
+    '      <button type="button">{t("invoice.save")}</button>',
+    '      <button type="button" aria-label="Close dialog">x</button>',
+    "      <p>Save draft</p>",
+    "    </div>",
+    "  );",
+    "}",
+  ].join("\n");
+  const i18nFile = path.join(i18nDir, "src", "Save.tsx");
+  assert.deepEqual(
+    evaluatePostEdit(i18nFile, view).warnings.filter((f) => f.ruleId === "no-hardcoded-ui-string").map((f) => f.line),
+    [7, 8],
+  );
+  const plainDir = makeTempDir(t, "organic-no-i18n-");
+  fs.writeFileSync(path.join(plainDir, "package.json"), JSON.stringify({ dependencies: { react: "^19.0.0" } }));
+  assert.deepEqual(
+    evaluatePostEdit(path.join(plainDir, "src", "Save.tsx"), view).warnings.filter((f) => f.ruleId === "no-hardcoded-ui-string"),
+    [],
+  );
+
+  // Older majors: Zustand v4 equality args and Tailwind v3 directives are valid there
+  assert.equal(parseRangeMajor("^4.5.2"), 4);
+  assert.equal(parseRangeMajor("~3.4"), 3);
+  assert.equal(parseRangeMajor(">=5.0.0"), 5);
+  assert.equal(parseRangeMajor("workspace:*"), null);
+  assert.equal(parseRangeMajor("latest"), null);
+  const legacyDir = makeTempDir(t, "organic-legacy-");
+  fs.writeFileSync(
+    path.join(legacyDir, "package.json"),
+    JSON.stringify({ dependencies: { zustand: "^4.5.0" }, devDependencies: { tailwindcss: "^3.4.0" } }),
+  );
+  assert.equal(hostMajor(path.join(legacyDir, "src", "x.ts"), "zustand"), 4);
+  const v4Consumer = [
+    'import { shallow } from "zustand/shallow";',
+    'import { useCartStore } from "../store/cartStore";',
+    "export function Cart() {",
+    "  const total = useCartStore((s) => s.total, shallow);",
+    "  return <p>{total}</p>;",
+    "}",
+  ].join("\n");
+  assert.deepEqual(
+    evaluatePostEdit(path.join(legacyDir, "src", "features", "cart", "components", "Cart.tsx"), v4Consumer).blocking.filter((f) => f.ruleId === "no-zustand-v4-equality-arg"),
+    [],
+  );
+  assert.ok(
+    evaluatePostEdit("src/features/cart/components/Cart.tsx", v4Consumer).blocking.some((f) => f.ruleId === "no-zustand-v4-equality-arg"),
+    "hosts without an older zustand still block the v4 equality arg",
+  );
+  const v3Css = "@tailwind base;\n@tailwind components;\n@tailwind utilities;\n";
+  assert.deepEqual(evaluatePostEdit(path.join(legacyDir, "src", "index.css"), v3Css).warnings, []);
+  clearHostVersionCache();
+});
+
+test("prepare-release finds VITE_* keys missing from .env.example, and viewport-scan classifies axe violations", (t) => {
+  const dir = makeTempDir(t, "organic-env-keys-");
+  fs.mkdirSync(path.join(dir, "src"), { recursive: true });
+  fs.writeFileSync(path.join(dir, "src", "config.ts"), 'export const a = import.meta.env.VITE_API_BASE_URL;\nexport const b = import.meta.env["VITE_MAPS_KEY"];\n');
+  fs.writeFileSync(path.join(dir, ".env.example"), "VITE_API_BASE_URL=https://api.example.com\n");
+  assert.deepEqual(findUndocumentedEnvKeys(dir, ["src/config.ts"]), {
+    template: ".env.example",
+    used: ["VITE_API_BASE_URL", "VITE_MAPS_KEY"],
+    undocumented: ["VITE_MAPS_KEY"],
+  });
+
+  assert.equal(parseViewportArgs(["--url", "http://localhost:5173", "--axe"]).axe, true);
+  assert.equal(parseViewportArgs(["--url", "http://localhost:5173"]).axe, false);
+  const axeFindings = classifyAxeViolations([
+    { id: "color-contrast", impact: "serious", help: "Elements must meet minimum color contrast", nodes: [{ target: [".btn"] }] },
+    { id: "region", impact: "moderate", help: "All page content should be contained by landmarks", nodes: [{ target: ["p"] }, { target: ["span"] }] },
+  ]);
+  assert.deepEqual(
+    axeFindings.map((f) => [f.severity, f.ruleId]),
+    [["block", "axe-color-contrast"], ["warn", "axe-region"]],
+  );
+  assert.match(axeFindings[1].message, /2 element\(s\)/);
 });

@@ -18,7 +18,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBaseUiIssues, findBaseUiPackageJsonIssues, hostUsesBaseUi } from "./checks/base-ui-checks.mjs";
 import { findExtendedReactIssues, findPackageJsonIssues } from "./checks/react-extended-checks.mjs";
+import { hostDependencies, isBelowTargetMajor } from "./checks/host-versions.mjs";
 import { findModernReactIssues } from "./checks/react-modern-checks.mjs";
+import { findStackHygieneIssues } from "./checks/stack-hygiene-checks.mjs";
 import { findUiCopyIssues } from "./checks/ui-copy-checks.mjs";
 import {
   containsJsxTokens,
@@ -140,6 +142,16 @@ const SENSITIVE_STORAGE_KEY_RE =
 const REMOVED_ROUTER_V5_EXPORTS = new Set(["Switch", "Redirect", "useHistory", "withRouter"]);
 const HASH_ROUTER_EXPORTS = new Set(["HashRouter", "createHashRouter"]);
 const HELMET_PACKAGES = new Set(["react-helmet", "react-helmet-async"]);
+const I18N_LIBRARIES = ["i18next", "react-i18next", "react-intl", "@formatjs/intl", "@lingui/react", "@lingui/core", "next-intl", "typesafe-i18n", "@inlang/paraglide-js"];
+
+/**
+ * @param {Map<string, string>} deps
+ * @returns {boolean}
+ */
+function hasI18nLibrary(deps) {
+  return I18N_LIBRARIES.some((name) => deps.has(name));
+}
+
 const FOCUSED_TEST_ROOTS = new Set(["test", "it", "describe", "suite", "context", "specify"]);
 const REMOVED_REACT_DOM_EXPORTS = new Set(["render", "hydrate", "findDOMNode"]);
 
@@ -254,6 +266,32 @@ function findRenderBlockingScripts(maskedLines) {
     hits.push({ lineIndex: offsetToLine(start) });
   }
 
+  return hits;
+}
+
+/**
+ * Finds inline executable `<script>` blocks (no `src`), which a strict CSP without
+ * `'unsafe-inline'` refuses to run. JSON data blocks (`application/ld+json`, `importmap` excluded:
+ * import maps also need a CSP hash) are not executed and are skipped.
+ * @param {string[]} maskedLines
+ * @returns {Array<{ lineIndex: number }>}
+ */
+function findInlineScripts(maskedLines) {
+  const hits = [];
+  const joined = maskedLines.join("\n");
+  const openRe = /<script\b([^>]*)>/gi;
+  let match;
+  while ((match = openRe.exec(joined)) !== null) {
+    const attrs = match[1];
+    if (/\bsrc\s*=/i.test(attrs)) continue;
+    const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const scriptType = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "").trim().toLowerCase();
+    if (scriptType && scriptType !== "module" && scriptType !== "importmap" && !CLASSIC_JS_SCRIPT_TYPE_RE.test(scriptType)) {
+      continue;
+    }
+    const lineIndex = joined.slice(0, match.index).split("\n").length - 1;
+    hits.push({ lineIndex });
+  }
   return hits;
 }
 
@@ -2693,8 +2731,13 @@ export function evaluatePostEdit(filePath, content) {
   const blocking = [];
   const warnings = [];
 
+  const absFilePath = path.resolve(filePath);
   const record = (severity, ruleId, sourceRule, lineIndex, message, remediation) => {
     if (hasValidIgnore(lines, lineIndex, ruleId)) {
+      return;
+    }
+    // Target-major checks never apply to a host still on an older major (core-workflow.md).
+    if (isBelowTargetMajor(absFilePath, ruleId)) {
       return;
     }
     const finding = {
@@ -3353,9 +3396,26 @@ export function evaluatePostEdit(filePath, content) {
     }
   }
 
-  // 20d3. UI copy: placeholder copy, emoji in UI text, stock generated phrases (Tier 2, ui-copy.md)
+  // 20d2b. Test mocking, dark-mode shades, React.FC, route param casts, focus refetch, framer-motion,
+  // sockets in components, and the entry-module preload handler (Tier 2)
+  if (isJsTs || isCss) {
+    for (const hit of findStackHygieneIssues(filePath, content, codeLines, {
+      isJsTs,
+      isJsxTsx,
+      isTsOnly,
+      isCss,
+      isTestFile,
+      usesTanStackQuery,
+    })) {
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+  }
+
+  // 20d3. UI copy: placeholder copy, emoji in UI text, stock generated phrases, and hardcoded
+  // strings in i18n hosts (Tier 2, ui-copy.md, i18n.md)
   if ((isJsxTsx || isHtml) && !isTestFile) {
-    for (const hit of findUiCopyIssues(codeLines, { isJsxTsx, isHtml })) {
+    const isI18nHost = () => hasI18nLibrary(hostDependencies(absFilePath));
+    for (const hit of findUiCopyIssues(codeLines, { isJsxTsx, isHtml, isI18nHost })) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }
@@ -3390,11 +3450,38 @@ export function evaluatePostEdit(filePath, content) {
       );
     }
 
+    // 21b. no-inline-script (Tier 2: warn, security.md)
+    for (const hit of findInlineScripts(maskedLines)) {
+      record(
+        "warn",
+        "no-inline-script",
+        "security.md",
+        hit.lineIndex,
+        "Inline `<script>` code is refused by a strict CSP (`script-src 'self'` without `'unsafe-inline'`), so it silently stops running in production.",
+        "Move the code into a bundled module or an external file served from `public/`; for an unavoidable snippet, allow it by CSP hash.",
+      );
+    }
+
     const viewportMeta = findViewportMeta(maskedLines);
 
     // 22. no-missing-viewport-meta (Tier 2: warn, ui-ux.md) — full `index.html` documents only
     const isIndexHtml = /(?:^|\/)index\.html$/i.test(normalized);
     if (isIndexHtml && /<(?:html|head)(?=[\s>])/i.test(maskedLines.join("\n"))) {
+      // 22b. no-missing-html-lang (Tier 2: warn, accessibility.md / i18n.md)
+      const htmlIdx = maskedLines.findIndex((line) => /<html(?=[\s>])/i.test(line));
+      if (htmlIdx !== -1) {
+        const htmlTag = /<html\b[^>]*>/i.exec(maskedLines.slice(htmlIdx).join("\n"))?.[0] ?? "";
+        if (!/\slang\s*=\s*["']?[A-Za-z]/i.test(htmlTag)) {
+          record(
+            "warn",
+            "no-missing-html-lang",
+            "accessibility.md",
+            htmlIdx,
+            "`<html>` has no `lang`, so screen readers guess the pronunciation language (WCAG 3.1.1) and browsers mistranslate.",
+            'Add the source locale, e.g. `<html lang="en">`, and keep it in sync with the active locale (`i18n.md`).',
+          );
+        }
+      }
       if (!viewportMeta) {
         const headIdx = maskedLines.findIndex((line) => /<head(?=[\s>])/i.test(line));
         record(

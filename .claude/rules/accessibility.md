@@ -11,7 +11,8 @@ paths:
 ## Semantics & Landmarks
 - Use native elements (`<button>`, `<a>`, `<label>`, `<main>`, `<nav>`, `<header>`, `<footer>`, `<dialog>`), not clickable `<div>`/`<span>`.
 - Give non-submit `<button>`s inside a `<form>` `type="button"` so they cannot submit it.
-- Keep one `<main>`, a logical heading order (`<h1>` -> `<h2>` -> `<h3>`), a visible-on-focus skip link, and a unique `<title>` per route (React 19 `<title>` hoisting or router metadata) so screen readers announce page changes.
+- Keep one `<main>`, a logical heading order (`<h1>` -> `<h2>` -> `<h3>`), a visible-on-focus skip link, and a unique `<title>` per route (rendering mechanics: `seo.md`) so screen readers announce page changes.
+- Set `<html lang>` in `index.html` and keep `lang`/`dir` in sync with the active locale (WCAG 3.1.1, `i18n.md`); mark inline passages in another language with their own `lang`.
 
 ## Keyboard & Focus
 - Make every control keyboard-operable (`Tab`, `Enter`, `Space`, `Escape`, arrows in composite widgets) with a visible `focus-visible` indicator.
@@ -20,7 +21,7 @@ paths:
 - Avoid `autoFocus` outside managed dialogs or search overlays; on route transitions, move focus to the main landmark or heading.
 
 ## Dialogs, Drawers & Overlays
-- Use native `<dialog>` (`showModal()`) or the repo's headless library (default Base UI, `base-ui.md`), not hand-rolled `<div>` modals; never mix two headless libraries.
+- Use native `<dialog>` (`showModal()`) or the repo's single headless library (default Base UI; library choice: `base-ui.md`), not hand-rolled `<div>` modals.
 - Modals trap focus, close on `Escape`, make background content `inert`/`aria-hidden`, and restore focus to the trigger on close.
 
 ## Names, State & Announcements

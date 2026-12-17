@@ -15,7 +15,7 @@ paths:
 - Never pass a promise created during render (`use(fetch(...))`, `use(new Promise(...))`) to `use()`; create or cache it outside render (loader, TanStack Query, event handler) and pair it with `<Suspense>` + an Error Boundary.
 
 ## Pure Render
-- Keep render pure: never mutate props, hook arguments, values passed to JSX, or external state (use `.toSorted()`/`.toReversed()`/copies, not in-place `.sort()`/`.push()`), start fetches, or read/write `ref.current` during render (StrictMode and React Compiler safety).
+- Keep render pure: never mutate props, hook arguments, values passed to JSX, or external state (use copies such as `[...items].sort()`, or `.toSorted()`/`.toReversed()` when `tsconfig` `lib` and the build target include ES2023 (`browser-support.md`), not in-place `.sort()`/`.push()`), start fetches, or read/write `ref.current` during render (StrictMode and React Compiler safety).
 - Declare components and `React.lazy(...)` only at module scope, never inside a component body (it remounts the subtree every render).
 - Keep components small; extract reusable stateful logic into `use*` hooks and pure domain/formatting logic into plain `.ts` helpers.
 - Derive values during render (memoization policy: `performance.md`) instead of duplicating state and syncing it in `useEffect`.
@@ -34,4 +34,4 @@ paths:
 
 ## Vite Hygiene
 - Read client config only via `import.meta.env.VITE_*` (never `process.env.*` in browser `src/`), type keys in `src/vite-env.d.ts`, and validate required values at startup.
-- Handle `vite:preloadError` so stale tabs recover from redeployed lazy chunks.
+- Handle `vite:preloadError` in the entry module so stale tabs recover from redeployed lazy chunks: reload once, with a time-stamped guard in `sessionStorage` so a genuinely missing chunk reaches the Error Boundary instead of looping.

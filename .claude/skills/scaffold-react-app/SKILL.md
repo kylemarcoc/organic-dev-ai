@@ -29,8 +29,9 @@ node .claude/skills/scaffold-react-app/scripts/scaffold.mjs <target-dir> [--name
 ```
 
 It creates:
-- `package.json` (`dev`, `build`, `preview`, `typecheck`, `lint`, `test`, `test:watch`, `test:e2e`), strict `tsconfig.json`, `eslint.config.mjs` (with `@tanstack/eslint-plugin-query`), `vite.config.ts`, `vitest.config.ts`, and `playwright.config.ts`.
-- Feature-first layout (`src/app/`, `src/features/<starter>/`, `src/shared/`, `src/styles/index.css`), `tests/` helpers, `e2e/smoke.spec.ts` (heading smoke test + `@axe-core/playwright` WCAG 2.2 AA scan), `.env.example`, `.gitignore`, project `CLAUDE.md`, and copied `.claude/` guardrails (rules, hooks, agents, and skills, except this scaffold skill).
+- `package.json` (`dev`, `build`, `preview`, `typecheck`, `lint`, `test`, `test:watch`, `test:e2e`), strict `tsconfig.json`, `eslint.config.mjs` (with `@tanstack/eslint-plugin-query`), `vite.config.ts`, `vitest.config.ts`, and `playwright.config.ts` (mobile-320, mobile, and desktop projects).
+- Feature-first layout (`src/app/`, `src/features/<starter>/`, `src/shared/`, `src/styles/index.css`), `src/shared/api/http.ts` (typed `ApiError`, timeouts, `204`/empty bodies, `FormData`), `src/shared/lib/report-error.ts` (one reporting seam fed by React root callbacks, `QueryCache`/`MutationCache`, and `window` errors), light/dark tokens, a `vite:preloadError` handler in `src/main.tsx`, `tests/` helpers (MSW server and handlers, `vitest-axe`, `renderWithProviders`), `e2e/smoke.spec.ts` (heading smoke test + `@axe-core/playwright` WCAG 2.2 AA scan), `e2e/responsive.spec.ts`, `.env.example`, `.gitignore`, project `CLAUDE.md`, and copied `.claude/` guardrails (rules, hooks, agents, and skills, except this scaffold skill).
+- With `--with-router`: `src/app/router.tsx` (route `ErrorBoundary`, `*` 404), `src/app/routes.tsx` (lazy views with per-route `<title>`), and `src/app/RootLayout.tsx` (skip link, `<Outlet />`, `<ScrollRestoration />`).
 - With `--with-motion`: the `motion` dependency, `src/shared/ui/MotionProvider.tsx` (strict `LazyMotion` + `MotionConfig reducedMotion="user"`, wired in `providers.tsx`), and `src/shared/ui/motion-features.ts` (`domMax`, in its own chunk).
 
 ## 3. Install & Tailor the Starter

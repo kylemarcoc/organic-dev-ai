@@ -23,6 +23,11 @@ paths:
 - Validate `useParams()` and `useSearchParams()` values with Zod schemas, not non-null assertions (`!`) or `as string` casts.
 - Keep shareable, bookmarkable UI state (search, filters, sort, pagination, active tab) in URL search params, not duplicated in component or store state.
 
+## Data Loading
+- With data routers, prefetch in loaders with `queryClient.ensureQueryData(feature.queries.detail(id))` and read the same `queryOptions` factory in the component (`useQuery`/`useSuspenseQuery`): one request, one cache, still through `http.ts` and Zod. Never `fetch` in a loader and again in the component.
+- Validate loader `params` with Zod before building query keys, and throw `redirect(...)` or `data(null, { status: 404 })` for missing entities so the route `errorElement` renders the right state.
+- Show navigation pending state with `useNavigation().state !== "idle"` as an in-place cue, keeping the current page visible.
+
 ## Route Architecture & Resilience
 - Lazy-load route views with `React.lazy(...)` + `<Suspense>` (or route `lazy` modules).
 - Wire route `errorElement`s (boundary layering: `error-handling.md`) and a catch-all `*` 404 route so unknown URLs never white-screen the app.

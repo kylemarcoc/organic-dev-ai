@@ -4,7 +4,8 @@
  *
  * Inventories a release candidate before deploy: git range and commits, high-risk surfaces
  * (migrations, env/config, hosting/CI, service worker, auth/billing, headers/routing, dependencies),
- * lockfile hygiene, public source maps in the build output, and release-ID stamping.
+ * lockfile hygiene, `VITE_*` keys used in code but missing from `.env.example`, public source maps in
+ * the build output, and release-ID stamping.
  *
  * Usage:
  *   node .claude/skills/prepare-release/scripts/release-preflight.mjs [options]
@@ -29,6 +30,9 @@ const MAX_LISTED_FILES = 20;
 // Must start with an alphanumeric so a ref can never be parsed as a git option.
 const SAFE_REF_RE = /^[A-Za-z0-9][A-Za-z0-9._/~^@{}-]*$/;
 const SOURCE_MAPPING_URL_RE = /(?:\/\/|\/\*)\s*[#@]\s*sourceMappingURL=\S+/;
+const ENV_TEMPLATES = [".env.example", ".env.sample", ".env.template"];
+const CLIENT_SOURCE_RE = /\.(?:[cm]?[jt]sx?)$/i;
+const VITE_ENV_USE_RE = /import\.meta\.env(?:\.(VITE_[A-Z0-9_]+)|\[\s*["'](VITE_[A-Z0-9_]+)["']\s*\])/g;
 
 /** Surfaces whose changes need a closer look before deploy. Order is the report order. */
 export const SURFACES = [
@@ -219,6 +223,40 @@ export function scanBuildOutput(rootDir, distDir, headSha) {
  * Runs the release preflight.
  * @param {{ rootDir?: string, range?: string | null, distDir?: string }} [options]
  */
+/**
+ * `VITE_*` keys read via `import.meta.env` in tracked source files but not declared in the env template
+ * (`.env.example`, `.env.sample`, or `.env.template`), so a deploy would ship them undefined.
+ * Only templates are read, never real `.env` files.
+ * @param {string} rootDir
+ * @param {string[]} trackedFiles repo-relative POSIX paths
+ * @returns {{ template: string | null, used: string[], undocumented: string[] }}
+ */
+export function findUndocumentedEnvKeys(rootDir, trackedFiles) {
+  const used = new Set();
+  for (const file of trackedFiles) {
+    if (!CLIENT_SOURCE_RE.test(file) || /(?:^|\/)(?:node_modules|dist|build)\//.test(file)) continue;
+    const abs = path.join(rootDir, file);
+    let content;
+    try {
+      if (fs.statSync(abs).size > MAX_SCANNED_FILE_BYTES) continue;
+      content = fs.readFileSync(abs, "utf8");
+    } catch {
+      content = "";
+    }
+    for (const m of content.matchAll(VITE_ENV_USE_RE)) used.add(m[1] ?? m[2]);
+  }
+  const template = ENV_TEMPLATES.find((name) => fs.existsSync(path.join(rootDir, name))) ?? null;
+  const documented = new Set();
+  if (template) {
+    for (const line of fs.readFileSync(path.join(rootDir, template), "utf8").split(/\r?\n/)) {
+      const m = /^\s*(?:export\s+)?(VITE_[A-Z0-9_]+)\s*=/.exec(line);
+      if (m) documented.add(m[1]);
+    }
+  }
+  const sortedUsed = [...used].sort();
+  return { template, used: sortedUsed, undocumented: sortedUsed.filter((key) => !documented.has(key)) };
+}
+
 export function runReleasePreflight({ rootDir = process.cwd(), range = null, distDir = "dist" } = {}) {
   runGit(rootDir, ["rev-parse", "--git-dir"]);
   const headSha = tryGit(rootDir, ["rev-parse", "HEAD"])?.trim() || null;
@@ -251,6 +289,12 @@ export function runReleasePreflight({ rootDir = process.cwd(), range = null, dis
   changedFiles.sort();
 
   const surfaces = classifySurfaces(changedFiles);
+  const envKeys = findUndocumentedEnvKeys(rootDir, splitNul(runGit(rootDir, ["ls-files", "-z"])));
+  if (envKeys.undocumented.length > 0) {
+    warnings.push(
+      `${envKeys.undocumented.length} \`VITE_*\` key(s) used in code but missing from ${envKeys.template ? `\`${envKeys.template}\`` : "an env template (no `.env.example` found)"}: ${envKeys.undocumented.join(", ")}; document them and confirm each is set for the deploy target.`,
+    );
+  }
   const lockfiles = LOCKFILES.filter((name) => fs.existsSync(path.join(rootDir, name)));
   const build = scanBuildOutput(rootDir, distDir, headSha);
 
@@ -302,6 +346,7 @@ export function runReleasePreflight({ rootDir = process.cwd(), range = null, dis
     lockfiles,
     surfaces,
     build,
+    envKeys,
     securityReview,
     blockers,
     warnings,

@@ -30,4 +30,4 @@ paths:
 ## Tokens, CSP & Dependencies
 - Never store auth tokens, JWTs, credentials, or PII in `localStorage`/`sessionStorage` (including via Zustand `persist`); prefer `HttpOnly`, `SameSite`, `Secure` cookies, or short-lived in-memory tokens when cookie auth is unavailable.
 - Keep HTML and bundles compatible with a strict CSP (no inline `<script>`, no `unsafe-eval`), and add SRI (`integrity` + `crossorigin`) to external CDN scripts/stylesheets in `index.html`.
-- Keep dependencies minimal and well-maintained, commit lockfile updates, and avoid running untrusted scripts.
+- Keep dependencies minimal and well-maintained, commit lockfile updates, and avoid running untrusted scripts; add or upgrade packages through `/upgrade-dependencies` (vetting, one major at a time, codemods, full verification).

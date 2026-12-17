@@ -905,7 +905,9 @@ export function findPackageJsonIssues(content, lines) {
     return idx === -1 ? 0 : idx;
   };
 
-  if ("react-router-dom" in allDeps) {
+  const routerDomMajor = parseMajorVersion(allDeps["react-router-dom"]);
+  // v6 apps need `react-router-dom` (core-workflow.md: follow the installed major); flag it from v7.
+  if ("react-router-dom" in allDeps && !(routerDomMajor !== null && routerDomMajor < 7)) {
     findings.push({
       severity: "warn",
       ruleId: "no-legacy-package-in-pkg-json",
@@ -924,6 +926,17 @@ export function findPackageJsonIssues(content, lines) {
       lineIndex: findPkgLine("moment"),
       message: '`"moment"` is deprecated and adds significant bundle weight.',
       remediation: "Use `Intl.DateTimeFormat`, `date-fns`, or `dayjs` instead.",
+    });
+  }
+
+  if ("framer-motion" in allDeps) {
+    findings.push({
+      severity: "warn",
+      ruleId: "no-legacy-package-in-pkg-json",
+      sourceRule: "motion-interaction.md",
+      lineIndex: findPkgLine("framer-motion"),
+      message: '`"framer-motion"` is the legacy name of Motion for React.',
+      remediation: 'Install `"motion"` and import from `"motion/react"` (same API), then remove `"framer-motion"`.',
     });
   }
 

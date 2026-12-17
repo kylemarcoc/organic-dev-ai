@@ -40,7 +40,7 @@ Pass `--with-hooks` or `--with-lib` only when the feature genuinely needs non-tr
 1. **Implement** the slice under the path-scoped `.claude/rules/*.md`, which `.claude/hooks/` and ESLint enforce deterministically.
 2. **Wire into `src/app/`** (router or composition shell) with minimal edits; lazy-load route views with `React.lazy` + `Suspense` where appropriate. For new `VITE_*` config, add safe placeholders to `.env.example` and validate it in the env schema.
 3. **Write behavior-first tests**:
-   - Expand `<Feature>View.test.tsx` (plus unit tests for `lib/` helpers or schemas) to cover loading, empty, error, happy-path, and mutation states with accessible queries (`getByRole`/`getByLabelText`) and `userEvent`.
+   - Expand `<Feature>View.test.tsx` (plus unit tests for `lib/` helpers or schemas) to cover loading, empty, error, happy-path, and mutation states with accessible queries (`getByRole`/`getByLabelText`) and `userEvent`. Drive each state with per-test MSW overrides (`server.use(...)`, "API Mocking" in `.claude/rules/testing.md`); add a shared `tests/msw/` setup first if the repo has none.
    - Add or update a Playwright spec in `e2e/` when the feature introduces a critical multi-step journey or route.
 
 ## 5. Verify & Report

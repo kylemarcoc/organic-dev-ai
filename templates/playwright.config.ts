@@ -6,7 +6,7 @@
 import { defineConfig, devices } from "@playwright/test";
 
 const PORT = 4173;
-const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${PORT}`;
+const baseURL = process.env.PLAYWRIGHT_BASE_URL ?? `http://localhost:${String(PORT)}`;
 const isCI = Boolean(process.env.CI);
 
 export default defineConfig({
@@ -39,7 +39,7 @@ export default defineConfig({
     : {
         // Swap `npm run` for your package manager (`pnpm`, `yarn`, `bun run`), and adjust the flags if
         // your `preview` script is not plain `vite preview`.
-        command: `npm run build && npm run preview -- --port ${PORT} --strictPort`,
+        command: `npm run build && npm run preview -- --port ${String(PORT)} --strictPort`,
         url: baseURL,
         // Locally, an already-running server on PORT is reused as-is, even if it serves an older build
         // or the dev server. Stop it (or set this to `false`) to always test a fresh build. CI always builds.

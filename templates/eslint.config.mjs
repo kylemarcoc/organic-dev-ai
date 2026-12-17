@@ -8,7 +8,7 @@
  * - Recommended React 19 AST rules (`@eslint-react/eslint-plugin`), TanStack Query (`@tanstack/eslint-plugin-query`), and test-quality plugins (`eslint-plugin-testing-library`, `eslint-plugin-playwright`)
  * - JSX Accessibility (`jsx-a11y-x`, the ESLint 10-compatible `jsx-a11y` fork) baseline, plus `anchor-ambiguous-text` for "click here"/"learn more" links
  * - Security sinks (`no-eval`, `no-implied-eval`, `no-new-func`, `no-script-url`) & client env/logging hygiene (`no-console`, `process.env` in `src/`)
- * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom`, deprecated `@base-ui-components/react`)
+ * - Performance / bundle hygiene (`no-restricted-imports` blocking root `lodash`, legacy `react-router-dom` and `framer-motion`, deprecated `@base-ui-components/react`)
  *
  * Install in your target project:
  *   npm i -D eslint @eslint/js globals typescript-eslint eslint-plugin-react-hooks eslint-plugin-react-refresh eslint-plugin-jsx-a11y-x
@@ -44,6 +44,10 @@ const restrictedImports = {
     },
   ],
   patterns: [
+    {
+      group: ["framer-motion", "framer-motion/*"],
+      message: 'Renamed: `framer-motion` is the legacy name of Motion for React; depend on `"motion"` and import from `"motion/react"`.',
+    },
     {
       group: ["**/legacy/*", "@/deprecated/*"],
       message: "Do not import from deprecated internal modules.",

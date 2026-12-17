@@ -17,7 +17,7 @@ Check that a release candidate is safe to deploy, trace, and roll back. Rules ch
 - Record every check as `command — PASS | FAIL | SKIPPED (reason)`; keep going after a failure so the report is complete.
 
 ### 2. Run the Release Preflight
-- Run `node .claude/skills/prepare-release/scripts/release-preflight.mjs [--range <ref>[..<ref>]] [--dist <dir>]`. A bare ref means `<ref>..HEAD`; without `--range` it uses the latest tag, and with no tags it inventories every tracked file and warns.
+- Run `node .claude/skills/prepare-release/scripts/release-preflight.mjs [--range <ref>[..<ref>]] [--dist <dir>]`. A bare ref means `<ref>..HEAD`; without `--range` it uses the latest tag, and with no tags it inventories every tracked file and warns. It also warns on `VITE_*` keys read in code but missing from `.env.example`; each must be documented and set for the deploy target.
 - It prints the branch, HEAD, range, commit and file counts, then:
   - `[BLOCK]`: more than one lockfile, or built JS/CSS that references a `sourceMappingURL` (public source maps).
   - `[WARN]`: uncommitted changes, no lockfile, `package.json` changed without a lockfile change, `.map` files left in the build output, HEAD SHA missing from the build (no release ID), or no build output.

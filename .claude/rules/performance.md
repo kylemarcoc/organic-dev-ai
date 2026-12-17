@@ -27,6 +27,7 @@ paths:
 ## Core Web Vitals
 - CLS: give `<img>`, `<video>`, async embeds, and skeletons explicit `width`/`height` or an `aspect-*` ratio.
 - LCP: add `loading="lazy"` and `decoding="async"` to below-the-fold images; never lazy-load the above-the-fold hero (use `fetchPriority="high"`).
+- Serve content images at the rendered size: `srcSet` with width descriptors plus a `sizes` that matches the layout, modern formats (AVIF/WebP) via `<picture>` with a fallback, and never a full-resolution original scaled down by CSS.
 - Avoid render-blocking external `<script src>` in HTML (use `type="module"`, `defer`, or `async`); load web fonts with `font-display: swap` and only the needed weights/subsets.
 - INP: keep input, scroll, and resize handlers light; defer expensive derived updates with `useTransition`/`useDeferredValue`, or debounce/throttle high-frequency work.
 

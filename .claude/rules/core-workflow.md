@@ -3,6 +3,7 @@
 ## Read Before Writing
 - Inspect relevant source files, `package.json`, scripts, and existing patterns before planning or editing.
 - Never guess module exports, prop signatures, CLI flags, or config structure; verify in the codebase or docs.
+- Follow the installed major version's API (`package.json`, session snapshot). Version-specific guidance in scoped rules targets the kit's stack (React 19, Router v8, TanStack Query v5, Zustand v5, Zod v4, Tailwind v4); on an older major, treat it as the upgrade target and upgrade only when asked (`/upgrade-dependencies`).
 
 ## Plan Non-Trivial Changes
 - For multi-file, architectural, or behavior-changing tasks, state a concise plan (affected files, edge cases, verification commands) before editing.

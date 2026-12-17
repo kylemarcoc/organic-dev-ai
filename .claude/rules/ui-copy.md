@@ -36,7 +36,7 @@ paths:
 - No decorative emoji in headings, buttons, labels, titles, or nav items (screen readers announce their names); use the shared icon primitive with `aria-hidden`.
 - Avoid fragment slogans ("Fast. Simple. Secure."), stacked exclamation marks, and chains of em-dashes.
 - Match the host app's voice, tense, and person ("you"/"your") instead of introducing a new tone.
-- With an i18n catalog, add or edit keys there instead of hardcoding literals (no fragment concatenation: `typescript-javascript.md`).
+- With an i18n catalog, add or edit keys there instead of hardcoding literals (keys, plurals, and interpolation: `i18n.md`).
 
 ## Enforcement
 - `post-edit-guard` warns on placeholder copy, UI emoji, and stock phrases (`no-placeholder-copy`, `no-emoji-in-ui-copy`, `no-ai-slop-copy`); mark intentional brand voice with `guardrail-ignore <rule-id>: <reason>`. `jsx-a11y-x/anchor-ambiguous-text` (`templates/eslint.config.mjs`) flags ambiguous link text; `ui-ux-reviewer` judges the rest.

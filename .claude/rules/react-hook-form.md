@@ -29,6 +29,11 @@ paths:
 - Sync server data with `useForm({ values })` rather than `useEffect` + `reset()`; call post-submit `reset()` in a resolved callback or a `useEffect` on `isSubmitSuccessful`, never mid-render.
 - Surface server field errors with `setError("fieldName", { type: "server", message })` and form-level failures with `setError("root.serverError", { message })`, not parallel error `useState`.
 
+## Unsaved Changes
+- Guard in-app navigation away from a dirty form with `useBlocker(isDirty && !isSubmitting && !isSubmitSuccessful)` and confirm through the shared `AlertDialog` ("Discard changes" vs. "Keep editing", `ui-ux.md`), calling `blocker.proceed()`/`blocker.reset()`; never `window.confirm`.
+- Add a `beforeunload` listener only while the form is dirty (in an effect with cleanup) to cover reloads and tab closes; never register it unconditionally.
+- Release the guard after a successful submit (`isSubmitSuccessful` or `reset(values)`) so post-save navigation is not blocked.
+
 ## Accessibility
-- Pair every control with a `<label htmlFor={id}>`, set `aria-invalid={Boolean(error)}`, and wire inline errors with `aria-describedby` and `role="alert"` (or an `aria-live="polite"` error summary).
+- Drive the label, error, and announcement wiring (`accessibility.md`) from RHF state: `aria-invalid={Boolean(errors.field)}` and an `aria-describedby` id that renders only while `errors.field` exists.
 - Keep `shouldFocusError: true` (default) so focus moves to the first invalid field on failed submit.

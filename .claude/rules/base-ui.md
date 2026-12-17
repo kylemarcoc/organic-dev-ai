@@ -31,7 +31,7 @@ paths:
 ## State & Accessibility
 - Prefer uncontrolled props (`defaultOpen`, `defaultValue`). When the parent must drive state, pass `open` + `onOpenChange` (or `value` + `onValueChange`) as the single source of truth.
 - Always render `Dialog.Title` (and `Dialog.Description` when there is supporting text) so the popup gets its accessible name and description.
-- Confirm destructive actions with `AlertDialog`, with `initialFocus` on the safe action.
+- Build destructive confirmations (requirements: `ui-ux.md`) on `AlertDialog`, passing the safe action's ref to `initialFocus`.
 - Wrap tooltip regions in one `Tooltip.Provider` with a shared `delay` so adjacent tooltips open instantly after the first.
 - Build form controls from `Field.Root`/`Field.Label`/`Field.Control`/`Field.Description`/`Field.Error`, passing `invalid` to `Field.Root` from the form library's error state; wire non-native controls (Select, Checkbox, Switch, Slider, NumberField) to React Hook Form with `Controller` (`react-hook-form.md`).
 

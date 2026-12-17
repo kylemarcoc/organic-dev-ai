@@ -12,29 +12,31 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 
 | Rule File | Scope | Covers |
 | --- | --- | --- |
-| `.claude/rules/core-workflow.md` | Always | Read first, plan, minimal diffs, verify, git hygiene |
+| `.claude/rules/core-workflow.md` | Always | Read first, installed-major API, plan, minimal diffs, verify, git hygiene |
 | `.claude/rules/architecture.md` | `app/`, `features/`, `shared/` | `shared -> features -> app`, slice isolation, intra-slice roles, no barrels |
 | `.claude/rules/typescript-javascript.md` | JS/TS, `tsconfig` | Strict types, `erasableSyntaxOnly`, boundary validation, `Intl`/dates, cycles, async errors |
 | `.claude/rules/react-vite.md` | JSX/TSX, hooks | React 19 APIs, pure render, module-scope lazy, effect cleanup, Context, Vite env, `vite:preloadError` |
-| `.claude/rules/react-router.md` | Router, routes, pages, `app/`, layouts, nav | v8 `"react-router"` imports, `<Link>`, Zod params & URL state, lazy routes, 404 |
+| `.claude/rules/react-router.md` | Router, routes, pages, `app/`, layouts, nav | v8 `"react-router"` imports, `<Link>`, Zod params & URL state, loaders + `ensureQueryData`, lazy routes, 404 |
 | `.claude/rules/accessibility.md` | JSX/TSX, HTML, CSS | Semantics, route `<title>`, keyboard/focus, dialogs, ARIA state, WCAG 2.2 AA |
-| `.claude/rules/error-handling.md` | JSX/TSX, API, hooks, bootstrap, storage, logging | Error Boundaries, 4-state UI, `http.ts` (`204`/4xx/5xx), storage, object URLs, telemetry |
+| `.claude/rules/error-handling.md` | JSX/TSX, API, hooks, bootstrap, storage, logging | Error Boundaries, 4-state UI, `http.ts` (`204`/4xx/5xx), uploads, storage, root error callbacks, `QueryCache` reporting, consent |
 | `.claude/rules/auth.md` | Auth, router, API, stores | Logout `queryClient.clear()`, 401 refresh dedupe, route guards, `?redirect=`, CSRF, server RBAC |
-| `.claude/rules/tanstack-query.md` | JSX/TSX, hooks, query/API | Server state, `queryOptions`, v5 signatures, `skipToken`, cancellation, invalidation |
+| `.claude/rules/tanstack-query.md` | JSX/TSX, hooks, query/API | Server state, `queryOptions`, v5 signatures, `skipToken`, cancellation, invalidation, WebSocket/SSE push, offline, `409` conflicts |
 | `.claude/rules/zustand.md` | Stores, slices | Client UI state, v5 curried TS, atomic selectors, `useShallow`, `persist` `partialize`, `reset()` |
-| `.claude/rules/react-hook-form.md` | Forms | Zod resolver, typed defaults, v7 registration, `useFieldArray`, `useWatch`, form a11y |
+| `.claude/rules/react-hook-form.md` | Forms | Zod resolver, typed defaults, v7 registration, `useFieldArray`, `useWatch`, unsaved-changes guard, form a11y |
 | `.claude/rules/zod.md` | Schemas, API, config, forms, routes | v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, coercion, discriminated unions |
-| `.claude/rules/tailwind-css.md` | CSS, JSX/TSX | v4 CSS-first `@theme`/`@utility`, tokens, `cn()`, static classes, logical props, resilience |
+| `.claude/rules/tailwind-css.md` | CSS, JSX/TSX | v4 CSS-first `@theme`/`@utility`, tokens, theming & dark mode, `cn()`, static classes, logical props, resilience |
 | `.claude/rules/ui-ux.md` | JSX/TSX | Primitive reuse, hierarchy, restraint, states, no dead controls, refetch without flashes, destructive safety, 320px |
 | `.claude/rules/responsive-design.md` | JSX/TSX, CSS, `index.html` | Landscape/zoom, container queries, safe areas, `svh`/`dvh`, pointer-type hover, mobile keyboards, single mount |
 | `.claude/rules/motion-interaction.md` | JSX/TSX, CSS | Motion tokens, `transform`/`opacity`, enter/exit, stable hover, tooltips/menus (WCAG 1.4.13), one open state |
 | `.claude/rules/base-ui.md` | `shared/ui`, `components/ui` | Base UI default, subpath imports, anatomy, `render`, `data-*` styling, `AlertDialog`, `CSPProvider` |
+| `.claude/rules/i18n.md` | JSX/TSX, catalogs, `index.html` | Catalog keys, ICU plurals, active-locale `Intl`, locale in query keys, `lang`/`dir`, lazy catalogs |
 | `.claude/rules/ui-copy.md` | JSX/TSX, HTML, i18n | No invented or placeholder copy, specific wording, verb + object labels, actionable status copy, no emoji |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Secrets & `VITE_*`, XSS sinks, URL validation, token storage, CSP/SRI, supply chain |
 | `.claude/rules/release-deployment.md` | `index.html`, Vite, hosting, SW, env config, CI | `Cache-Control`, SPA fallback & real 404s, runtime config, release ID, hidden source maps, SW updates, rollback |
 | `.claude/rules/seo.md` | `index.html`, `robots.txt`, routing, Vite | Indexability/`noindex`, static vs. runtime meta, one `<title>`, no hash routing, soft-404s, canonical, prerender |
-| `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite | Waterfalls, splitting & tree-shaking, LCP/CLS/INP, virtualization |
-| `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first, accessible locators, `axe`, fresh `QueryClient`, store resets, no `.only`, layering |
+| `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite | Waterfalls, splitting & tree-shaking, LCP/CLS/INP, responsive images, virtualization |
+| `.claude/rules/browser-support.md` | Vite/tsconfig/CSS, `package.json`, Playwright | Declared target, `lib` alignment, feature detection & fallbacks, WebKit E2E |
+| `.claude/rules/testing.md` | Unit & E2E tests | Behavior-first, accessible locators, `axe`, MSW handlers & overrides, fresh `QueryClient`, memory router, store resets, layering |
 
 ## Reusable Skills
 
@@ -44,8 +46,9 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 | `.claude/skills/add-feature/SKILL.md` | `/add-feature` | Plan (analyst/architect gates), stamp (`scripts/create-slice.mjs`), wire, and test a vertical slice |
 | `.claude/skills/debug-and-fix/SKILL.md` | `/debug-and-fix` | Reproduce-first fix with `path:line` root cause, regression test, fixed-format report |
 | `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Parallel review subagents + static scan + local checks on changed files (+ viewport scan given an app URL) |
-| `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Overflow and small-target scan at 320/375/768/1280px with local Playwright (`scripts/viewport-scan.mjs`; skips without it), screenshots to `ui-ux-reviewer` |
+| `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Overflow and small-target scan at 320/375/768/1280px with local Playwright (`scripts/viewport-scan.mjs`; skips without it; `--axe` adds WCAG scans), screenshots to `ui-ux-reviewer` |
 | `.claude/skills/prepare-release/SKILL.md` | `/prepare-release` | GO/NO-GO gate: checks, `scripts/release-preflight.mjs`, config review, rollback plan |
+| `.claude/skills/upgrade-dependencies/SKILL.md` | `/upgrade-dependencies` | Vet new packages; upgrade one major at a time with migration guides, codemods, and full verification |
 | `.claude/skills/refine-prompt/SKILL.md` | `/refine-prompt` | User-only rewrite of a rough request into an approved, self-contained agent prompt |
 
 ## Specialized Subagents
@@ -67,7 +70,7 @@ All read-only. Post-implementation reviewers report **Blocking** / **Warning** /
 | --- | --- | --- |
 | `.claude/hooks/session-context.mjs` | `SessionStart` | Workspace snapshot: package manager, scripts, stack versions, tsconfig, layout |
 | `.claude/hooks/pre-tool-guard.mjs` | `PreToolUse` | Blocks destructive git, real `.env` access, lockfile edits, unapproved publishes, catastrophic deletes in `Bash`/`PowerShell` (incl. wrapped and scripted commands) |
-| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered checks (`.claude/hooks/checks/`): blocks Tier 1, warns Tier 2 |
+| `.claude/hooks/post-edit-guard.mjs` | `PostToolUse` | Tiered checks (`.claude/hooks/checks/`): blocks Tier 1, warns Tier 2; target-major checks skip hosts on older majors |
 | `.claude/hooks/post-edit-typecheck-lint.mjs` | `PostToolUse` | Blocks ESLint errors and edited-file `tsc` errors; cross-file TS errors warn |
 | `.claude/hooks/stop-verify.mjs` | `Stop` | Blocks on Tier 1, ESLint errors, or project `tsc` errors in changed files |
 
