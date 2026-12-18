@@ -58,6 +58,13 @@ import {
   parseReleaseArgs,
   runReleasePreflight,
 } from "../.claude/skills/prepare-release/scripts/release-preflight.mjs";
+import {
+  buildNotices,
+  classifyPackageLicense,
+  formatLicenseReport,
+  parseLicenseArgs,
+  runLicenseScan,
+} from "../.claude/skills/prepare-release/scripts/license-scan.mjs";
 import { scaffoldReactApp } from "../.claude/skills/scaffold-react-app/scripts/scaffold.mjs";
 import { clearHostVersionCache, hostMajor, parseRangeMajor } from "../.claude/hooks/checks/host-versions.mjs";
 import { validateRepository } from "./validate-rules.mjs";
@@ -2307,6 +2314,7 @@ function makeBrownfieldRepo(t) {
     ".claude/agents/team-reviewer.md": "# Reviewer\n",
     ".claude/hooks/team-hook.mjs": "// team hook\n",
     ".claude/settings.local.json": "{}\n",
+    ".claude/license-exceptions.json": JSON.stringify({ "lgpl-lib@1.0.0": "Approved by counsel" }),
     ".claude/settings.json": JSON.stringify({
       model: "opus",
       env: { FOO: "1" },
@@ -2382,6 +2390,7 @@ test("adopt-kit apply backs up, replaces Claude and AI-tool docs, merges setting
   // Personal files, unrelated .github content, and target-only hooks survive.
   assert.equal(after["CLAUDE.local.md"], before["CLAUDE.local.md"]);
   assert.equal(after[".claude/settings.local.json"], before[".claude/settings.local.json"]);
+  assert.equal(after[".claude/license-exceptions.json"], before[".claude/license-exceptions.json"]);
   assert.equal(after[".github/workflows/ci.yml"], before[".github/workflows/ci.yml"]);
   assert.equal(after[".claude/hooks/team-hook.mjs"], before[".claude/hooks/team-hook.mjs"]);
   // Kit files are installed, minus pruned rules.
@@ -5779,4 +5788,230 @@ test("stop-verify blocks once on AI-slop in Claude's last reply", (t) => {
   assert.match(run.stderr, /your last reply line 1/);
   const again = runHookCli(STOP_HOOK_PATH, { ...payload, cwd: dir, stop_hook_active: true }, { CLAUDE_PROJECT_DIR: dir });
   assert.equal(again.status, 0);
+});
+
+// ============================================================================
+// prepare-release license-scan Tests
+// ============================================================================
+
+const LICENSE_SCAN_PATH = path.join(REPO_ROOT, ".claude", "skills", "prepare-release", "scripts", "license-scan.mjs");
+
+/** Writes `<root>/<dir>/package.json` plus extra files in that folder. */
+function writeNodePackage(root, dir, pkg, files = {}) {
+  writeFixture(root, {
+    [`${dir}/package.json`]: JSON.stringify(pkg),
+    ...Object.fromEntries(Object.entries(files).map(([name, content]) => [`${dir}/${name}`, content])),
+  });
+}
+
+/** A project whose production closure is allowlisted, with a GPL dev-only dependency. */
+function makeLicenseProject(t, extraDeps = {}) {
+  const root = makeTempDir(t, "organic-license-");
+  writeFixture(root, {
+    "package.json": JSON.stringify({
+      name: "shop-app",
+      version: "1.0.0",
+      dependencies: { "mit-lib": "^1.0.0", "dual-lib": "^2.0.0", ...extraDeps },
+      optionalDependencies: { "legacy-lib": "^0.1.0", "absent-optional": "^1.0.0" },
+      devDependencies: { "gpl-dev-tool": "^1.0.0" },
+    }),
+  });
+  writeNodePackage(root, "node_modules/mit-lib", { name: "mit-lib", version: "1.2.0", license: "MIT", dependencies: { "isc-child": "^1.0.0" } }, {
+    LICENSE: "MIT License\r\n\r\nCopyright (c) Mit Lib authors\r\n",
+  });
+  writeNodePackage(root, "node_modules/mit-lib/node_modules/isc-child", { name: "isc-child", version: "1.0.1", license: "ISC" }, {
+    "LICENSE.md": "ISC License text\n",
+  });
+  writeNodePackage(root, "node_modules/dual-lib", { name: "dual-lib", version: "2.0.0", license: "(GPL-3.0-only OR MIT)" }, {
+    LICENSE: "Dual license text\n",
+    NOTICE: "Dual Lib NOTICE\n",
+  });
+  writeNodePackage(root, "node_modules/legacy-lib", { name: "legacy-lib", version: "0.1.0", licenses: [{ type: "GPL-2.0" }, { type: "Apache-2.0" }] }, {
+    "LICENSE-APACHE": "Apache license text\n",
+  });
+  writeNodePackage(root, "node_modules/gpl-dev-tool", { name: "gpl-dev-tool", version: "1.0.0", license: "GPL-3.0-only" });
+  return root;
+}
+
+function runLicenseCli(args) {
+  return spawnSync(process.execPath, [LICENSE_SCAN_PATH, ...args], { encoding: "utf8" });
+}
+
+test("license-scan classifies SPDX expressions, legacy arrays, and special values", () => {
+  const level = (pkg) => classifyPackageLicense(pkg).level;
+  assert.equal(level({ license: "MIT" }), "allow");
+  assert.equal(level({ license: "(MIT OR GPL-3.0-or-later)" }), "allow");
+  assert.equal(level({ license: "mit or Apache-2.0" }), "allow");
+  assert.equal(level({ license: "MIT AND GPL-2.0-only" }), "block");
+  assert.equal(level({ license: "MIT AND (LGPL-2.1-only OR GPL-3.0-only)" }), "warn");
+  assert.equal(level({ license: "Apache-2.0 WITH LLVM-exception" }), "allow");
+  assert.equal(level({ license: "GPL-2.0-only WITH Classpath-exception-2.0" }), "warn");
+  assert.equal(level({ license: "Apache-2.0 WITH Commons-Clause" }), "block");
+  assert.equal(level({ license: "MIT with Commons Clause" }), "block");
+  assert.equal(level({ license: "AGPL-3.0-only" }), "block");
+  assert.equal(level({ license: "SSPL-1.0" }), "block");
+  assert.equal(level({ license: "BUSL-1.1" }), "block");
+  assert.equal(level({ license: "CC-BY-NC-4.0" }), "block");
+  assert.equal(level({ license: "CC-BY-NC-SA-4.0" }), "block");
+  assert.equal(level({ license: "CC-BY-ND-4.0" }), "block");
+  assert.equal(level({ license: "CC-BY-4.0" }), "warn");
+  assert.equal(level({ license: "MPL-2.0" }), "warn");
+  assert.equal(level({ license: "EPL-2.0" }), "warn");
+  assert.equal(level({ license: "LGPL-3.0-or-later" }), "warn");
+  assert.equal(level({ license: "GPL-2.0+" }), "block");
+  assert.equal(level({ license: "UNLICENSED" }), "block");
+  assert.equal(level({}), "block");
+  assert.equal(level({ license: "  " }), "block");
+  assert.equal(level({ license: { type: "BSD-3-Clause" } }), "allow");
+  assert.equal(level({ licenses: ["GPL-2.0", "MIT"] }), "allow");
+  assert.equal(level({ licenses: [{ type: "GPL-2.0" }] }), "block");
+  assert.equal(level({ license: "WTFPL" }), "warn");
+  assert.equal(level({ license: "(MIT" }), "warn");
+  const custom = classifyPackageLicense({ license: "SEE LICENSE IN EULA.txt" });
+  assert.equal(custom.level, "warn");
+  assert.match(custom.reason, /EULA\.txt/);
+});
+
+test("license-scan passes an allowlisted closure and ignores dev-only GPL dependencies", (t) => {
+  const root = makeLicenseProject(t);
+  const result = runLicenseScan({ rootDir: root });
+  assert.equal(result.scanned, true);
+  assert.deepEqual(result.blockers, []);
+  assert.deepEqual(result.warnings, []);
+  assert.deepEqual(
+    result.packages.map((p) => `${p.name}@${p.version}:${p.level}`),
+    ["dual-lib@2.0.0:allow", "isc-child@1.0.1:allow", "legacy-lib@0.1.0:allow", "mit-lib@1.2.0:allow"],
+  );
+  assert.equal(result.packages.some((p) => p.name === "gpl-dev-tool"), false);
+
+  const cli = runLicenseCli(["--root", root]);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /License scan: 4 production package\(s\)/);
+  assert.match(cli.stdout, /Result: 0 blocking, 0 warning\(s\)/);
+  assert.doesNotMatch(cli.stdout, /\[BLOCK\]|gpl-dev-tool/);
+});
+
+test("license-scan blocks GPL and missing licenses, warns on LGPL, and exits 1", (t) => {
+  const root = makeLicenseProject(t, { "gpl-lib": "^3.0.0", "bare-lib": "^1.0.0", "lgpl-lib": "^1.0.0", "not-installed": "^1.0.0" });
+  writeNodePackage(root, "node_modules/gpl-lib", { name: "gpl-lib", version: "3.0.0", license: "GPL-3.0-only" });
+  writeNodePackage(root, "node_modules/bare-lib", { name: "bare-lib", version: "1.0.0" });
+  writeNodePackage(root, "node_modules/lgpl-lib", { name: "lgpl-lib", version: "1.0.0", license: "LGPL-2.1-only" });
+
+  const result = runLicenseScan({ rootDir: root });
+  assert.equal(result.blockers.length, 2);
+  assert.match(result.blockers.join("\n"), /^gpl-lib@3\.0\.0: GPL-3\.0-only: strong copyleft/m);
+  assert.match(result.blockers.join("\n"), /^bare-lib@1\.0\.0: no license field/m);
+  assert.match(result.warnings.join("\n"), /^lgpl-lib@1\.0\.0: LGPL-2\.1-only: weak copyleft/m);
+  assert.match(result.warnings.join("\n"), /not-installed \(required by package\.json\) is not installed/);
+  assert.doesNotMatch(result.warnings.join("\n"), /absent-optional/);
+
+  const cli = runLicenseCli(["--root", root]);
+  assert.equal(cli.status, 1);
+  assert.match(cli.stdout, /^\[BLOCK\] gpl-lib@3\.0\.0/m);
+  assert.match(cli.stdout, /^\[WARN\] lgpl-lib@1\.0\.0/m);
+  assert.match(cli.stdout, /not legal advice/);
+
+  const json = runLicenseCli(["--root", root, "--json"]);
+  assert.equal(json.status, 1);
+  const parsed = JSON.parse(json.stdout);
+  assert.equal(parsed.packages.find((p) => p.name === "gpl-lib").level, "block");
+});
+
+test("license-scan honors exceptions with a reason and blocks exceptions without one", (t) => {
+  const root = makeLicenseProject(t, { "gpl-lib": "^3.0.0", "lgpl-lib": "^1.0.0" });
+  writeNodePackage(root, "node_modules/gpl-lib", { name: "gpl-lib", version: "3.0.0", license: "GPL-3.0-only" });
+  writeNodePackage(root, "node_modules/lgpl-lib", { name: "lgpl-lib", version: "1.0.0", license: "LGPL-2.1-only" });
+  writeFixture(root, {
+    ".claude/license-exceptions.json": JSON.stringify({
+      "gpl-lib@3.0.0": "Server-side only build tool, approved by legal 2026-11-02",
+      "lgpl-lib@1.0.0": "  ",
+      "gone-lib@1.0.0": "Removed last release",
+    }),
+  });
+
+  const result = runLicenseScan({ rootDir: root });
+  const gpl = result.packages.find((p) => p.name === "gpl-lib");
+  assert.equal(gpl.level, "excepted");
+  assert.match(gpl.reason, /approved by legal 2026-11-02/);
+  assert.deepEqual(result.blockers, ['.claude/license-exceptions.json: "lgpl-lib@1.0.0" has no reason; write who approved it and why']);
+  assert.match(result.warnings.join("\n"), /lgpl-lib@1\.0\.0: LGPL/);
+  assert.match(result.warnings.join("\n"), /"gone-lib@1\.0\.0" matches no flagged production package/);
+  assert.match(formatLicenseReport(result), /^\[EXCEPTED\] gpl-lib@3\.0\.0: /m);
+  assert.equal(runLicenseCli(["--root", root]).status, 1);
+
+  writeFixture(root, { ".claude/license-exceptions.json": "{ not json" });
+  assert.match(runLicenseScan({ rootDir: root }).blockers[0], /invalid JSON/);
+});
+
+test("license-scan --notices writes each production package's license and notice files", (t) => {
+  const root = makeLicenseProject(t, { "no-file-lib": "^1.0.0" });
+  writeNodePackage(root, "node_modules/no-file-lib", {
+    name: "no-file-lib",
+    version: "1.0.0",
+    license: "MIT",
+    repository: { type: "git", url: "https://example.test/no-file-lib.git" },
+  });
+  const out = path.join(root, "public", "third-party-notices.txt");
+
+  const cli = runLicenseCli(["--root", root, "--notices", out]);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /^\[WARN\] no-file-lib@1\.0\.0: no LICENSE or NOTICE file/m);
+  const text = fs.readFileSync(out, "utf8");
+  assert.match(text, /^Third-party notices for shop-app$/m);
+  for (const expected of [
+    "mit-lib@1.2.0\nLicense: MIT",
+    "Copyright (c) Mit Lib authors",
+    "--- LICENSE.md ---\nISC License text",
+    "--- NOTICE ---\nDual Lib NOTICE",
+    "--- LICENSE-APACHE ---\nApache license text",
+    "Source: https://example.test/no-file-lib.git",
+  ]) {
+    assert.ok(text.includes(expected), `notices should contain ${JSON.stringify(expected)}`);
+  }
+  assert.doesNotMatch(text, /gpl-dev-tool|\r/);
+  assert.deepEqual(buildNotices(runLicenseScan({ rootDir: root })).missing, ["no-file-lib@1.0.0"]);
+});
+
+test("license-scan follows pnpm-style links and skips first-party workspace packages", (t) => {
+  const root = makeTempDir(t, "organic-license-pnpm-");
+  writeFixture(root, {
+    "package.json": JSON.stringify({ name: "mono", dependencies: { "ui-kit": "workspace:*", "react-ish": "^1.0.0" } }),
+    "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+  });
+  const store = "node_modules/.pnpm";
+  writeNodePackage(root, `${store}/react-ish@1.0.0/node_modules/react-ish`, { name: "react-ish", version: "1.0.0", license: "MIT", dependencies: { "copyleft-dep": "^2.0.0" } });
+  writeNodePackage(root, `${store}/copyleft-dep@2.0.0/node_modules/copyleft-dep`, { name: "copyleft-dep", version: "2.0.0", license: "AGPL-3.0-only" });
+  writeNodePackage(root, "packages/ui-kit", { name: "ui-kit", private: true, dependencies: { "react-ish": "^1.0.0" } });
+  const link = (target, linkPath) => {
+    fs.mkdirSync(path.dirname(path.join(root, linkPath)), { recursive: true });
+    fs.symlinkSync(path.join(root, target), path.join(root, linkPath), "junction");
+  };
+  link(`${store}/react-ish@1.0.0/node_modules/react-ish`, "node_modules/react-ish");
+  link(`${store}/copyleft-dep@2.0.0/node_modules/copyleft-dep`, `${store}/react-ish@1.0.0/node_modules/copyleft-dep`);
+  link("packages/ui-kit", "node_modules/ui-kit");
+
+  const result = runLicenseScan({ rootDir: root });
+  assert.deepEqual(result.packages.map((p) => `${p.name}@${p.version}`), ["copyleft-dep@2.0.0", "react-ish@1.0.0"]);
+  assert.deepEqual(result.blockers, ["copyleft-dep@2.0.0: AGPL-3.0-only: network copyleft (AGPL): using it in a served app can require releasing your source"]);
+});
+
+test("license-scan warns and exits 0 without node_modules or under Yarn PnP", (t) => {
+  const root = makeTempDir(t, "organic-license-empty-");
+  writeFixture(root, { "package.json": JSON.stringify({ name: "fresh", dependencies: { "gpl-lib": "^1.0.0" } }) });
+  const out = path.join(root, "notices.txt");
+
+  const cli = runLicenseCli(["--root", root, "--notices", out]);
+  assert.equal(cli.status, 0, cli.stderr);
+  assert.match(cli.stdout, /^License scan: not run in /m);
+  assert.match(cli.stdout, /^\[WARN\] No node_modules folder: license scan skipped/m);
+  assert.equal(fs.existsSync(out), false);
+
+  writeFixture(root, { ".pnp.cjs": "module.exports = {};\n", "node_modules/.keep": "" });
+  const pnp = runLicenseScan({ rootDir: root });
+  assert.equal(pnp.scanned, false);
+  assert.match(pnp.warnings[0], /Yarn Plug'n'Play/);
+
+  assert.throws(() => parseLicenseArgs(["--notices"]), /requires a path/);
+  assert.throws(() => parseLicenseArgs(["--bogus"]), /Unknown option/);
+  assert.equal(runLicenseCli(["--root", path.join(root, "missing")]).status, 2);
 });

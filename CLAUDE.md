@@ -33,6 +33,7 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 | `.claude/rules/ui-copy.md` | JSX/TSX, HTML, i18n | No invented or placeholder copy, specific wording, verb + object labels, actionable status copy, no emoji |
 | `.claude/rules/prose-writing.md` | Markdown (hooks also: commits, PRs, replies) | Plain words, no stock LLM phrasing, chatbot openers/closers, template structures, em-dash chains |
 | `.claude/rules/security.md` | App code, HTML, config, deps | Secrets & `VITE_*`, XSS sinks, URL validation, token storage, CSP/SRI, supply chain |
+| `.claude/rules/legal-compliance.md` | `package.json`, `index.html`, JS/TS, JSX/TSX, CSS, `public/`, `src/assets/` | Dependency license allowlist & `license-scan.mjs`, third-party notices, licensed and self-hosted fonts/assets, trademarks, consent (GDPR/ePrivacy, CCPA/CPRA, GPC), no drafted legal text |
 | `.claude/rules/release-deployment.md` | `index.html`, Vite, hosting, SW, env config, CI | `Cache-Control`, SPA fallback & real 404s, runtime config, release ID, hidden source maps, SW updates, rollback |
 | `.claude/rules/seo.md` | `index.html`, `robots.txt`, routing, Vite | Indexability/`noindex`, static vs. runtime meta, one `<title>`, no hash routing, soft-404s, canonical, prerender |
 | `.claude/rules/performance.md` | JSX/TSX, API, hooks, CSS, HTML, Vite | Waterfalls, splitting & tree-shaking, LCP/CLS/INP, responsive images, virtualization |
@@ -49,7 +50,7 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 | `.claude/skills/debug-and-fix/SKILL.md` | `/debug-and-fix` | Reproduce-first fix with `path:line` root cause, regression test, fixed-format report |
 | `.claude/skills/audit-diff/SKILL.md` | `/audit-diff` | Parallel review subagents + static scan + local checks on changed files (+ viewport scan given an app URL) |
 | `.claude/skills/check-responsive/SKILL.md` | `/check-responsive` | Overflow and small-target scan at 320/375/768/1280px with local Playwright (`scripts/viewport-scan.mjs`; skips without it; `--axe` adds WCAG scans), screenshots to `ui-ux-reviewer` |
-| `.claude/skills/prepare-release/SKILL.md` | `/prepare-release` | GO/NO-GO gate: checks, `scripts/release-preflight.mjs`, config review, rollback plan |
+| `.claude/skills/prepare-release/SKILL.md` | `/prepare-release` | GO/NO-GO gate: checks, `scripts/release-preflight.mjs`, `scripts/license-scan.mjs`, config review, rollback plan |
 | `.claude/skills/upgrade-dependencies/SKILL.md` | `/upgrade-dependencies` | Vet new packages; upgrade one major at a time with migration guides, codemods, and full verification |
 | `.claude/skills/refine-prompt/SKILL.md` | `/refine-prompt` | User-only rewrite of a rough request into an approved, self-contained agent prompt |
 

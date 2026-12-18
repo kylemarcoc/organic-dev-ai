@@ -6,7 +6,7 @@ argument-hint: "[--range <last-release-ref>[..HEAD]] [--dist <dir>] [--url <prev
 
 # Prepare Release (GO / NO-GO Gate)
 
-Check that a release candidate is safe to deploy, trace, and roll back. Rules checked: `.claude/rules/release-deployment.md`, `.claude/rules/security.md`, and `.claude/rules/error-handling.md`. This skill never deploys, tags, or pushes.
+Check that a release candidate is safe to deploy, trace, and roll back. Rules checked: `.claude/rules/release-deployment.md`, `.claude/rules/security.md`, `.claude/rules/error-handling.md`, and `.claude/rules/legal-compliance.md` (dependency licenses). This skill never deploys, tags, or pushes.
 
 ## Workflow
 
@@ -25,6 +25,12 @@ Check that a release candidate is safe to deploy, trace, and roll back. Rules ch
   - Whether `security-a11y-auditor` is required.
 - Exit codes: `0` no blocking findings, `1` blocking findings, `2` bad arguments or a git error (report it and continue with the remaining steps).
 
+### 2b. Scan Dependency Licenses
+- Run `node .claude/skills/prepare-release/scripts/license-scan.mjs --notices <file>` against the installed production dependencies (policy: `.claude/rules/legal-compliance.md`). Pick the notices path with the user (e.g. `public/third-party-notices.txt`) so the file ships with the build.
+- `[BLOCK]`: GPL, AGPL, SSPL, BUSL, non-commercial or no-derivatives Creative Commons, Commons Clause, `UNLICENSED`, a missing license, or an exception in `.claude/license-exceptions.json` with no reason.
+- `[WARN]`: LGPL, MPL, EPL, CC-BY, `SEE LICENSE IN`, unrecognized ids, uninstalled dependencies, packages with no license file for the notices, and stale exceptions. Under Yarn Plug'n'Play or without `node_modules` it warns and scans nothing; record the step as `SKIPPED`.
+- Never add an exception entry to clear a block; only the user can accept a license. The scan flags risk for review and is not legal advice.
+
 ### 3. Review the High-Risk Surfaces
 Read the changed files of each non-empty surface and check them against `release-deployment.md`:
 - **Hosting & CI / headers & routing**: `Cache-Control` per file type, an SPA fallback that leaves `/assets/*` and `/api/*` misses as real `404`s, and Vite `base` matching the router `basename` and deploy path. Check CSP changes against `templates/security-headers.json`.
@@ -39,7 +45,7 @@ Read the changed files of each non-empty surface and check them against `release
 - For a full code review of a large release, suggest `/audit-diff <last-release-ref>` to the user; it is not required for this gate.
 
 ### 5. Decide
-- **NO-GO** when any of these hold: a failing typecheck, lint, test, or build; a preflight `[BLOCK]`; an unresolved Blocking finding from the auditor; a high or critical production advisory with no accepted mitigation; a destructive non-expand-and-contract migration; or no workable rollback path.
+- **NO-GO** when any of these hold: a failing typecheck, lint, test, or build; a preflight or license-scan `[BLOCK]`; an unresolved Blocking finding from the auditor; a high or critical production advisory with no accepted mitigation; a destructive non-expand-and-contract migration; or no workable rollback path.
 - Warnings do not block on their own; list each with the action the user must take.
 - Do not fix findings during this skill unless the user asks. After a fix, rerun the affected checks and the preflight before changing the verdict.
 
@@ -47,7 +53,7 @@ Read the changed files of each non-empty surface and check them against `release
 The final report must contain every section:
 - **Verdict**: `GO` or `NO-GO`, with the blocking reasons.
 - **Release scope**: range, commit count, migrations, env/config changes, and feature flags.
-- **Gate ledger**: each check from steps 1–3 with its command and `PASS`, `FAIL`, or `SKIPPED (reason)`.
+- **Gate ledger**: each check from steps 1–3 (including the license scan) with its command and `PASS`, `FAIL`, or `SKIPPED (reason)`.
 - **Security audit**: the `security-a11y-auditor` outcome or its skip reason.
 - **Rollback plan**: the trigger, the exact steps (previous artifact or host rollback), and whether migrations and runtime config stay compatible.
 - **Post-deploy smoke checklist**: concrete live checks (release ID visible, cache headers, asset `404`, critical user journeys, error-tracking events tagged with the new release).

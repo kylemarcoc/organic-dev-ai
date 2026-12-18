@@ -6,7 +6,7 @@ argument-hint: "<package[@version] ...> | --outdated"
 
 # Upgrade Dependencies
 
-Add or upgrade `$ARGUMENTS` safely. Rules applied: `.claude/rules/security.md` (supply chain), `.claude/rules/core-workflow.md` (installed-major API, verification), `.claude/rules/browser-support.md` (target), and the domain rule of each upgraded library; this skill owns only the procedure. It never pushes, publishes, or edits lockfiles by hand.
+Add or upgrade `$ARGUMENTS` safely. Rules applied: `.claude/rules/security.md` (supply chain), `.claude/rules/core-workflow.md` (installed-major API, verification), `.claude/rules/browser-support.md` (target), `.claude/rules/legal-compliance.md` (dependency licenses), and the domain rule of each upgraded library; this skill owns only the procedure. It never pushes, publishes, or edits lockfiles by hand.
 
 ## 1. Inventory
 
@@ -18,7 +18,8 @@ Add or upgrade `$ARGUMENTS` safely. Rules applied: `.claude/rules/security.md` (
 
 Before adding a package, confirm and report:
 - The need is real: no existing dependency, platform API, or a few lines of code already covers it (`software-architect` proportionality).
-- It is maintained (recent releases, open-issue response), widely used, typed, ESM and tree-shakable, and its license fits the project.
+- It is maintained (recent releases, open-issue response), widely used, typed, and ESM and tree-shakable.
+- Its `license` field (read it from the registry page or `npm view <pkg> license`) is on the allowlist in `.claude/rules/legal-compliance.md`. For any other license, name the package and license to the user and wait for their decision; never record an exception yourself.
 - Its install footprint and bundle cost (production dependency vs. `-D`) are acceptable, and it has no `postinstall` scripts you have not reviewed.
 - It does not duplicate a library the repo standardized on (a second headless UI kit, date library, or state manager).
 
@@ -42,8 +43,9 @@ Ask before adding a production dependency the request did not name.
 
 1. Run `node .claude/skills/audit-diff/scripts/static-scan.mjs` over the whole diff, then typecheck, lint, unit tests, production build, and E2E when configured.
 2. Run the production dependency audit (`npm audit --omit=dev` or the manager's equivalent) and compare it with the baseline.
-3. Compare bundle size before and after when a runtime dependency changed (`vite build` output); flag growth above about 10%.
-4. Smoke-test the changed surface in the running app (`/check-responsive` for UI libraries).
+3. Run `node .claude/skills/prepare-release/scripts/license-scan.mjs` to check the licenses of the installed production closure, including new transitive packages. A `[BLOCK]` means `BLOCKED` until the user decides; report each `[WARN]` under Follow-ups.
+4. Compare bundle size before and after when a runtime dependency changed (`vite build` output); flag growth above about 10%.
+5. Smoke-test the changed surface in the running app (`/check-responsive` for UI libraries).
 
 ## 6. Report
 

@@ -46,4 +46,4 @@ Every data-driven view must handle all four states:
 - No stray `console.log(...)` in production `src/` modules; use a structured logger, or `console.warn`/`console.error` for genuine diagnostics.
 - Redact tokens, credentials, PII, raw form payloads, and sensitive query params (`?token=`, `?code=`, `?email=`) before logging or sending telemetry.
 - Keep analytics fire-and-forget (never `await` it before navigation or submit) and degrade silently when ad-blockers block it.
-- Load analytics and session replay only after consent where the user's jurisdiction requires it, and configure session replay to mask all inputs and text by default.
+- Gate analytics and session replay on consent (`legal-compliance.md`, "Privacy & Consent"), and configure session replay to mask all inputs and text by default.
