@@ -27,6 +27,12 @@ import { buildSessionContext } from "../.claude/hooks/session-context.mjs";
 import { evaluateReplyProse, evaluateStopVerification, readLastReply } from "../.claude/hooks/stop-verify.mjs";
 import { createFeatureSlice } from "../.claude/skills/add-feature/scripts/create-slice.mjs";
 import {
+  buildInventory,
+  formatInventoryReport,
+  listTrackedFiles,
+  parseInventoryArgs,
+} from "../.claude/skills/align-codebase/scripts/inventory.mjs";
+import {
   adoptKit,
   formatAdoptReport,
   mergeGitignore,
@@ -2585,6 +2591,7 @@ test("bundled skill generator scripts themselves pass post-edit-guard cleanly", 
   const scripts = [
     path.join(REPO_ROOT, ".claude", "skills", "scaffold-react-app", "scripts", "scaffold.mjs"),
     path.join(REPO_ROOT, ".claude", "skills", "add-feature", "scripts", "create-slice.mjs"),
+    path.join(REPO_ROOT, ".claude", "skills", "align-codebase", "scripts", "inventory.mjs"),
   ];
   for (const scriptPath of scripts) {
     const check = evaluatePostEdit(scriptPath, fs.readFileSync(scriptPath, "utf8"));
@@ -3029,6 +3036,110 @@ test("audit-diff static-scan reports hook findings for worktree, staged, and bas
   assert.equal(passed.status, 0, passed.stderr);
   assert.match(passed.stdout, /1 file\(s\) scanned, 0 blocking/);
   assert.equal(cli("--nope").status, 2);
+});
+
+test("align-codebase inventory scans the whole repo past 200 files, scopes by --path, groups findings, and sets exit codes", (t) => {
+  const dir = makeTempDir(t, "organic-inventory-");
+  const git = (...args) => {
+    const run = spawnSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", ...args], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stderr);
+  };
+  const write = (rel, content) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), content, "utf8");
+  };
+  const clean = "export function Good() {\n  return <p>Hi</p>;\n}\n";
+  const unsafe = "export function Bad({ html }: { html: string }) {\n  return <div dangerouslySetInnerHTML={{ __html: html }} />;\n}\n";
+
+  // Args: repeatable --path, --json, --root; positionals and options without values are rejected
+  assert.deepEqual(parseInventoryArgs([]).paths, []);
+  const parsed = parseInventoryArgs(["--path", "src/a", "--json", "--path", "src/b.ts", "--root", dir]);
+  assert.deepEqual(parsed, { rootDir: path.resolve(dir), paths: ["src/a", "src/b.ts"], json: true });
+  assert.throws(() => parseInventoryArgs(["--nope"]), /Unknown option/);
+  assert.throws(() => parseInventoryArgs(["src"]), /Unexpected argument/);
+  assert.throws(() => parseInventoryArgs(["--path"]), /requires a path/);
+  assert.throws(() => parseInventoryArgs(["--path", "--json"]), /requires a path/);
+
+  // 205 clean files sort before the one Tier 1 file, so a 200-file cap would miss it
+  git("init", "-q", "-b", "main");
+  for (let i = 0; i < 205; i += 1) {
+    write(`src/features/a/components/C${String(i).padStart(3, "0")}.tsx`, clean);
+  }
+  write("src/features/z/components/Bad.tsx", unsafe);
+  write("src/shared/lib/parse.ts", "export function parse(input: any) {\n  return input;\n}\n");
+  write("README.md", "# Demo\n");
+  // Ignored and kit-owned files stay out of the inventory
+  write(".gitignore", "ignored/\n");
+  write("ignored/Bad.tsx", unsafe);
+  write(".claude/skills/demo/scripts/Bad.tsx", unsafe);
+  git("add", "-A");
+  git("commit", "-q", "-m", "base");
+  // Untracked files that are not ignored are scanned (new files created by a batch)
+  write("src/features/z/components/New.tsx", clean);
+
+  const files = listTrackedFiles(dir).map((p) => path.relative(dir, p).replace(/\\/g, "/"));
+  assert.equal(files.length, 210);
+  assert.ok(files.includes("src/features/z/components/New.tsx"));
+  assert.ok(!files.some((f) => f.startsWith("ignored/") || f.startsWith(".claude/")));
+
+  const inventory = buildInventory(dir, listTrackedFiles(dir));
+  // `.gitignore` is listed but has no checks, so it is not counted as scanned
+  assert.equal(inventory.scannedFiles, 209);
+  assert.deepEqual(inventory.skipped, []);
+  assert.equal(inventory.tier1Count, 1);
+  assert.equal(inventory.tier2Count, 1);
+  assert.equal(inventory.filesWithFindings, 2);
+  assert.deepEqual(
+    inventory.byRule.map((r) => [r.tier, r.ruleId, r.count]),
+    [[1, "no-unsafe-dom-sink", 1], [2, "no-explicit-any", 1]],
+  );
+  assert.deepEqual(inventory.byRule[0].files, [{ path: "src/features/z/components/Bad.tsx", lines: [2] }]);
+  assert.equal(inventory.byRule[1].sourceRule, "typescript-javascript.md");
+  assert.deepEqual(inventory.byFolder, [
+    { folder: "src/features", tier1: 1, tier2: 0, files: 1 },
+    { folder: "src/shared", tier1: 0, tier2: 1, files: 1 },
+  ]);
+
+  const report = formatInventoryReport(inventory);
+  assert.match(report, /^Guardrail inventory: 209 file\(s\) scanned, 2 with findings: 1 Tier 1, 1 Tier 2\./);
+  assert.match(report, /\[T1\]\[no-unsafe-dom-sink \| [a-z-]+\.md\] 1 finding\(s\) in 1 file\(s\)/);
+  assert.match(report, /\n {4}src\/features\/z\/components\/Bad\.tsx:2\n/);
+  assert.match(report, /\[T2\]\[no-explicit-any \| typescript-javascript\.md\][^\n]*\n {4}Problem: [^\n]+\n {4}Fix: /);
+  assert.match(report, /By folder:\n {2}src\/features: 1 Tier 1, 0 Tier 2 in 1 file\(s\)\n {2}src\/shared: 0 Tier 1, 1 Tier 2/);
+  assert.ok(report.indexOf("[T1]") < report.indexOf("[T2]"));
+
+  // --path: a folder, a file, several scopes, native separators; missing and outside paths are errors
+  const scoped = (...paths) => listTrackedFiles(dir, paths).map((p) => path.relative(dir, p).replace(/\\/g, "/"));
+  assert.deepEqual(scoped("src/shared"), ["src/shared/lib/parse.ts"]);
+  assert.deepEqual(scoped(path.join("src", "features", "z")), ["src/features/z/components/Bad.tsx", "src/features/z/components/New.tsx"]);
+  assert.deepEqual(scoped("src/shared/lib/parse.ts", "README.md").sort(), ["README.md", "src/shared/lib/parse.ts"]);
+  assert.throws(() => listTrackedFiles(dir, ["src/missing"]), /does not exist/);
+  assert.throws(() => listTrackedFiles(path.join(dir, "src"), [".."]), /is outside/);
+  assert.equal(buildInventory(dir, listTrackedFiles(dir, ["src/shared"]), ["src/shared"]).tier1Count, 0);
+
+  // CLI: exit 1 with Tier 1 findings, 0 without, 2 on usage and git errors
+  const scriptPath = path.join(REPO_ROOT, ".claude", "skills", "align-codebase", "scripts", "inventory.mjs");
+  const cli = (root, ...args) => spawnSync(process.execPath, [scriptPath, "--root", root, ...args], { encoding: "utf8" });
+  const blocked = cli(dir, "--json");
+  assert.equal(blocked.status, 1, blocked.stderr);
+  const json = JSON.parse(blocked.stdout);
+  assert.deepEqual(
+    Object.keys(json),
+    ["root", "paths", "scannedFiles", "filesWithFindings", "tier1Count", "tier2Count", "byRule", "byFolder", "skipped", "results"],
+  );
+  assert.equal(json.scannedFiles, 209);
+  assert.deepEqual(Object.keys(json.byRule[0]), ["ruleId", "tier", "sourceRule", "count", "message", "remediation", "files"]);
+  const passed = cli(dir, "--path", "src/shared");
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /^Guardrail inventory: 1 file\(s\) scanned, 1 with findings: 0 Tier 1, 1 Tier 2\.\nScope: src\/shared\n/);
+  assert.equal(cli(dir, "--nope").status, 2);
+  assert.equal(cli(dir, "--path", "src/missing").status, 2);
+  const notRepo = cli(makeTempDir(t, "organic-inventory-nogit-"));
+  assert.equal(notRepo.status, 2);
+  assert.match(notRepo.stderr, /git rev-parse failed/);
 });
 
 test("post-edit-guard warns on fixed pixel widths, fixed multi-column grids, and missing viewport meta", () => {

@@ -75,7 +75,7 @@ export function parseScanArgs(argv) {
  * @param {string[]} args
  * @returns {string}
  */
-function runGit(cwd, args) {
+export function runGit(cwd, args) {
   const run = spawnSync("git", args, { cwd, encoding: "utf8", timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
   if (run.error) {
     throw new Error(`git ${args[0]} failed: ${run.error.message}`, { cause: run.error });
@@ -124,7 +124,7 @@ export function listDiffFiles(rootDir, target) {
  * Resolves symlinks and Windows 8.3 short names (`RUNNER~1`) so paths from git and the CLI compare equal.
  * @param {string} p
  */
-function canonicalPath(p) {
+export function canonicalPath(p) {
   try {
     return fs.realpathSync.native(p);
   } catch {
@@ -136,8 +136,10 @@ function canonicalPath(p) {
  * Runs the post-edit guardrail checks over each file.
  * @param {string} rootDir
  * @param {string[]} files Absolute paths.
+ * @param {{ maxFiles?: number }} [options] `maxFiles` caps how many files are read (default 200);
+ *   `/align-codebase` passes `Infinity` to scan a whole repository.
  */
-export function scanFiles(rootDir, files) {
+export function scanFiles(rootDir, files, { maxFiles = MAX_FILES_TO_CHECK } = {}) {
   const results = [];
   const skipped = [];
   let scannedFiles = 0;
@@ -146,7 +148,7 @@ export function scanFiles(rootDir, files) {
   const root = canonicalPath(rootDir);
   const toRel = (abs) => path.relative(root, abs).replace(/\\/g, "/");
 
-  for (const absPath of files.slice(0, MAX_FILES_TO_CHECK)) {
+  for (const absPath of files.slice(0, maxFiles)) {
     let content;
     try {
       const stat = fs.statSync(absPath);
@@ -170,7 +172,7 @@ export function scanFiles(rootDir, files) {
     }
   }
 
-  for (const absPath of files.slice(MAX_FILES_TO_CHECK)) {
+  for (const absPath of files.slice(maxFiles)) {
     skipped.push({ path: toRel(absPath), reason: "file-limit" });
   }
 

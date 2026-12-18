@@ -64,5 +64,6 @@ Report in this order:
 4. **Smoke tests**: each `[SMOKE]` result.
 5. **Baseline**: each command run and its outcome.
 6. **Follow-ups**: facts from the old `CLAUDE.md` to consider re-adding, and the optional tooling in the kit's `templates/` (ESLint, strict tsconfig, Playwright), which needs new devDependencies and is out of scope here.
+7. **Next step**: run `/align-codebase --inventory` in the target to list its existing guardrail violations as a ranked backlog of batches.
 
 Never commit, push, install packages, or touch the target's lockfiles or real `.env` files. Leave the changes in the target's working tree for the user to review.
