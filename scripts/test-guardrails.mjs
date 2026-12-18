@@ -3484,6 +3484,77 @@ test("post-edit-guard blocks placeholder, emoji, and AI-slop UI copy", () => {
   assert.deepEqual(patternRes.warnings.filter((w) => w.sourceRule === "ui-copy.md"), []);
 });
 
+test("post-edit-guard blocks AI-slop color combinations in TSX, HTML, and CSS with a replacement", () => {
+  const colorHits = (res) => res.blocking.filter((w) => w.ruleId === "no-ai-slop-colors");
+  const tsx = [
+    "export const Hero = () => (",
+    '  <section className="bg-gradient-to-r from-indigo-500 to-purple-600">',
+    '    <h1 className="bg-linear-to-r from-cyan-400 to-pink-500 bg-clip-text text-transparent">Ledger</h1>',
+    '    <div className="bg-zinc-950 text-cyan-400">Status</div>',
+    '    <div className="shadow-lg shadow-purple-500/50">Card</div>',
+    '    <div className="bg-black text-white">Panel</div>',
+    '    <button type="button" className="bg-indigo-600 hover:bg-indigo-700">Save draft</button>',
+    '    <div style={{ background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)" }} />',
+    '    <div className="shadow-[0_0_80px_rgba(120,80,200,0.6)]" />',
+    '    <div className="bg-black/50 text-white">Overlay</div>',
+    '    <div className="bg-accent text-ink shadow-sm">Tokens</div>',
+    '    <div className="bg-linear-to-r from-blue-500 to-teal-500">Brand</div>',
+    '    <div className="bg-gray-900 text-gray-100 shadow-black/20">Neutral</div>',
+    "    {/* guardrail-ignore no-ai-slop-colors: brand gradient approved by design */}",
+    '    <div className="from-indigo-500 to-purple-600" />',
+    "  </section>",
+    ");",
+  ].join("\n");
+  const hits = colorHits(evaluatePostEdit("src/features/landing/Hero.tsx", tsx));
+  assert.deepEqual(hits.map((w) => w.line), [2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.ok(hits.every((w) => w.severity === "block" && w.sourceRule === "tailwind-css.md"));
+  assert.match(hits[0].message, /gradient that reads as an AI default/);
+  assert.match(hits[0].remediation, /bg-accent/);
+  assert.match(hits[1].message, /gradient text/);
+  assert.match(hits[2].remediation, /#1f1f21/);
+  assert.match(hits[3].remediation, /shadow-sm/);
+  assert.match(hits[4].remediation, /#f5f5f7/);
+  assert.match(hits[5].remediation, /#2563eb/);
+
+  // Test and story files are exempt
+  assert.deepEqual(colorHits(evaluatePostEdit("src/features/landing/Hero.test.tsx", tsx)), []);
+  assert.deepEqual(colorHits(evaluatePostEdit("src/features/landing/Hero.stories.tsx", tsx)), []);
+
+  // HTML class lists are checked; commented-out markup is not
+  const html = [
+    "<!doctype html>",
+    '<html lang="en"><body class="bg-black text-white">',
+    '<!-- <div class="from-violet-500 to-blue-500"></div> -->',
+    "</body></html>",
+  ].join("\n");
+  assert.deepEqual(colorHits(evaluatePostEdit("index.html", html)).map((w) => w.line), [2]);
+
+  // CSS: rule-level combinations, oklch stops, zero-offset glows; focus rings, neutral elevation, and
+  // a single-hue gradient are not combinations (the indigo stops still hit the accent check)
+  const css = [
+    "@theme { --color-accent: #6366f1; }",
+    ".hero {",
+    "  background: linear-gradient(90deg, oklch(58.5% 0.233 277.117), #3b82f6);",
+    "}",
+    ".title {",
+    "  background-image: linear-gradient(90deg, #0ea5e9, #14b8a6);",
+    "  -webkit-background-clip: text;",
+    "}",
+    ".dark { background-color: #0a0a0a; color: #00d4ff; }",
+    ".card { box-shadow: 0 0 80px rgba(120, 80, 200, 0.6); }",
+    ".neon { text-shadow: 0 0 20px #00ffff; }",
+    ".page { background: #000; color: #fff; }",
+    ".focus { box-shadow: 0 0 0 3px #2563eb; }",
+    ".lift { box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1); }",
+    ".brand { background: linear-gradient(#6366f1, #4f46e5); }",
+    ".calm { background: linear-gradient(#0ea5e9, #14b8a6); color: #111827; }",
+  ].join("\n");
+  const cssHits = colorHits(evaluatePostEdit("src/app/styles.css", css));
+  assert.deepEqual(cssHits.map((w) => w.line), [1, 3, 7, 9, 10, 11, 12, 15]);
+  assert.match(cssHits[0].message, /indigo\/violet\/purple as the accent/);
+  assert.match(cssHits[7].message, /accent/);
+});
+
 test("post-edit-guard blocks the legacy Base UI package and gates headless-library warnings on Base UI hosts", (t) => {
   const baseUiHits = (res) =>
     [...res.blocking, ...res.warnings]

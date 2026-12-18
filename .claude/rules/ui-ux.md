@@ -20,7 +20,7 @@ paths:
 ## Visual Restraint
 - Build only what the request and data support: no unrequested KPI strips, sparklines, stat cards, decorative charts, tickers, or rows of icon-in-circle feature tiles (generated-UI clichés).
 - Separate surfaces with tonal background steps, spacing, and thin low-contrast borders, not heavy resting shadows, glowing borders, or cards nested in cards. Keep control borders at 3:1 contrast or higher (`accessibility.md`).
-- Keep chrome neutral or single-accent and save saturated color for status, data, and the primary action; no neon gradients, decorative 3D tilts, or glass panels unless they reinforce brand or hierarchy (when they do: 3D in `motion-interaction.md`, glass in `tailwind-css.md`).
+- Keep chrome neutral or single-accent and save saturated color for status, data, and the primary action; no decorative 3D tilts or glass panels unless they reinforce brand or hierarchy (when they do: 3D in `motion-interaction.md`, glass in `tailwind-css.md`). Blocked gradient and accent combinations: `tailwind-css.md` (Color Combinations).
 
 ## Interaction-State Completeness
 - Define every state a control can be in: default, hover, active/pressed, disabled, pending/loading, and selected/current where applicable (focus styles: `accessibility.md`).

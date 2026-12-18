@@ -24,7 +24,7 @@ Reusable Claude Code guardrails kit for **React + Vite + TypeScript + Tailwind C
 | `.claude/rules/zustand.md` | Stores, slices | Client UI state, v5 curried TS, atomic selectors, `useShallow`, `persist` `partialize`, `reset()` |
 | `.claude/rules/react-hook-form.md` | Forms | Zod resolver, typed defaults, v7 registration, `useFieldArray`, `useWatch`, unsaved-changes guard, form a11y |
 | `.claude/rules/zod.md` | Schemas, API, config, forms, routes | v4 APIs, `z.infer`/`z.input`/`z.output`, `.safeParse()`, coercion, discriminated unions |
-| `.claude/rules/tailwind-css.md` | CSS, JSX/TSX | v4 CSS-first `@theme`/`@utility`, tokens, theming & dark mode, glass surfaces, `cn()`, static classes, logical props, resilience |
+| `.claude/rules/tailwind-css.md` | CSS, JSX/TSX | v4 CSS-first `@theme`/`@utility`, tokens, theming & dark mode, glass surfaces, blocked AI-slop color combinations, `cn()`, static classes, logical props, resilience |
 | `.claude/rules/ui-ux.md` | JSX/TSX | Primitive reuse, hierarchy, restraint, states, no dead controls, refetch without flashes, destructive safety, 320px |
 | `.claude/rules/responsive-design.md` | JSX/TSX, CSS, `index.html` | Landscape/zoom, container queries, safe areas, `svh`/`dvh`, pointer-type hover, mobile keyboards, single mount |
 | `.claude/rules/motion-interaction.md` | JSX/TSX, CSS | Motion tokens, `transform`/`opacity`, enter/exit, scroll-driven effects, 3D/WebGL & 3D on scroll, stable hover, tooltips/menus (WCAG 1.4.13), one open state |

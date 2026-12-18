@@ -34,6 +34,15 @@ paths:
 - Swap in an opaque surface under `prefers-reduced-transparency: reduce`, `forced-colors: active`, and `@supports not (backdrop-filter: blur(1px))` (`browser-support.md`).
 - Blur is expensive paint: keep few blurred layers on screen, never stack glass on glass, never blur large scrolling regions, and never animate `backdrop-filter`; animate the surface's `opacity`/`transform` instead (`performance.md`).
 
+## Color Combinations
+Generated UIs reuse a few palettes that users now read as "made by AI". The post-edit hook blocks them (`no-ai-slop-colors`); keep a documented brand palette with `guardrail-ignore no-ai-slop-colors: <reason>`.
+- No indigo/violet/purple gradient into blue, pink, cyan, or another purple (`from-indigo-500 to-purple-600`, `linear-gradient(#667eea, #764ba2)`): use a solid `bg-accent`, or two stops of one brand hue from `@theme`.
+- No gradient text (`bg-clip-text text-transparent`, `background-clip: text`): one solid text token, with at most one gradient element per page.
+- No neon accent (cyan, lime, green, pink, yellow) on a near-black surface: use a tinted off-black token (`#1f1f21`) and one accent per viewport; secondary actions are ghost buttons.
+- No colored glows (`shadow-purple-500/50`, `0 0 80px rgba(...)`, glowing `text-shadow`): neutral elevation (`shadow-sm`) or none.
+- No pure `#000` surface with pure `#fff` text: off-black and off-white tokens (`#1f1f21`, `#f5f5f7`).
+- No indigo/violet/purple accent: take the accent from the brand; with none, blue `#2563eb` instead of indigo or teal `#0d9488` instead of violet, defined once as `--color-accent`.
+
 ## Responsive & Layout Resilience
 - Style mobile-first, layering `sm:`/`md:`/`lg:` upward; prefer logical utilities (`ms-*`, `me-*`, `ps-*`, `pe-*`, `start-*`, `end-*`) over `ml-*`/`mr-*` when RTL or multi-locale support applies.
 - Prefer `min-h-dvh` over `h-screen`/`min-h-screen` (mobile address-bar clipping), using a fixed `h-dvh` only for shells whose content scrolls inside (`responsive-design.md`), and `w-full` over `w-screen` (Windows horizontal scrollbars).

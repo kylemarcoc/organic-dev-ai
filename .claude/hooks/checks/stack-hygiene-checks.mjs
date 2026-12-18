@@ -13,14 +13,15 @@
  *   `createRoot` without a `vite:preloadError` listener.
  */
 
+import { TAILWIND_COLOR_FAMILIES } from "./color-slop-checks.mjs";
+
 const FETCH_MOCK_RES = [
   /\bvi\.spyOn\(\s*(?:globalThis|window|global)\s*,\s*["']fetch["']/,
   /\b(?:globalThis|window|global)\.fetch\s*=\s*(?:vi|jest)\.fn\b/,
   /\bvi\.stubGlobal\(\s*["']fetch["']/,
   /\bvi\.mock\(\s*["']@tanstack\/react-query["']/,
 ];
-const PALETTE =
-  "(?:white|black|(?:slate|gray|zinc|neutral|stone|red|orange|amber|yellow|lime|green|emerald|teal|cyan|sky|blue|indigo|violet|purple|fuchsia|pink|rose)-\\d{2,3})";
+const PALETTE = `(?:white|black|(?:${TAILWIND_COLOR_FAMILIES.join("|")})-\\d{2,3})`;
 const RAW_DARK_VARIANT_RE = new RegExp(
   `(?:^|[\\s"'\`{])(?:[\\w-]+:)*dark:(?:[\\w-]+:)*!?(?:bg|text|border(?:-[xytrblse])?|ring|outline|fill|stroke|divide|from|via|to|placeholder|shadow|decoration|caret|accent)-${PALETTE}(?:\\/\\d+)?(?=[\\s"'\`}]|$)`,
 );

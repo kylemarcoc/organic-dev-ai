@@ -22,6 +22,7 @@ import { hostDependencies, isBelowTargetMajor } from "./checks/host-versions.mjs
 import { findModernReactIssues } from "./checks/react-modern-checks.mjs";
 import { findStackHygieneIssues } from "./checks/stack-hygiene-checks.mjs";
 import { findUiCopyIssues } from "./checks/ui-copy-checks.mjs";
+import { findColorSlopIssues } from "./checks/color-slop-checks.mjs";
 import { findProseIssues } from "./checks/prose-checks.mjs";
 import {
   containsJsxTokens,
@@ -103,6 +104,7 @@ const CONTENT_ATTR_RE = /(?<![\w-])content\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>
 const ENV_TEMPLATE_RE = /(?:^|\/)\.env\.(?:example|sample|template)$/i;
 const PACKAGE_JSON_RE = /(?:^|\/)package\.json$/i;
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[^./]+$|(?:^|\/)(?:tests|e2e)\/)/i;
+const STORY_FILE_RE = /\.stories\.[^./]+$/i;
 
 const SECRET_PATTERNS = [
   /\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b/,
@@ -3461,6 +3463,14 @@ export function evaluatePostEdit(filePath, content) {
   if ((isJsxTsx || isHtml) && !isTestFile) {
     const isI18nHost = () => hasI18nLibrary(hostDependencies(absFilePath));
     for (const hit of findUiCopyIssues(codeLines, { isJsxTsx, isHtml, isI18nHost })) {
+      record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
+    }
+  }
+
+  // 20d3b. AI-slop color combinations: purple gradients, gradient text, neon on near-black, colored
+  // glows, pure black/white, indigo/violet/purple accents (Tier 1, tailwind-css.md); tests and stories skipped
+  if ((isJsxTsx || isHtml || isCss) && !isTestFile && !STORY_FILE_RE.test(normalized)) {
+    for (const hit of findColorSlopIssues(codeLines, { isCss })) {
       record(hit.severity, hit.ruleId, hit.sourceRule, hit.lineIndex, hit.message, hit.remediation);
     }
   }
