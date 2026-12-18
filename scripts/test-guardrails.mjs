@@ -3080,7 +3080,9 @@ test("align-codebase inventory scans the whole repo past 200 files, scopes by --
   // Untracked files that are not ignored are scanned (new files created by a batch)
   write("src/features/z/components/New.tsx", clean);
 
-  const files = listTrackedFiles(dir).map((p) => path.relative(dir, p).replace(/\\/g, "/"));
+  // Windows runners hand out an 8.3 short temp path (RUNNER~1); listed files use the long real path
+  const realDir = fs.realpathSync.native(dir);
+  const files = listTrackedFiles(dir).map((p) => path.relative(realDir, p).replace(/\\/g, "/"));
   assert.equal(files.length, 210);
   assert.ok(files.includes("src/features/z/components/New.tsx"));
   assert.ok(!files.some((f) => f.startsWith("ignored/") || f.startsWith(".claude/")));
@@ -3112,7 +3114,7 @@ test("align-codebase inventory scans the whole repo past 200 files, scopes by --
   assert.ok(report.indexOf("[T1]") < report.indexOf("[T2]"));
 
   // --path: a folder, a file, several scopes, native separators; missing and outside paths are errors
-  const scoped = (...paths) => listTrackedFiles(dir, paths).map((p) => path.relative(dir, p).replace(/\\/g, "/"));
+  const scoped = (...paths) => listTrackedFiles(dir, paths).map((p) => path.relative(realDir, p).replace(/\\/g, "/"));
   assert.deepEqual(scoped("src/shared"), ["src/shared/lib/parse.ts"]);
   assert.deepEqual(scoped(path.join("src", "features", "z")), ["src/features/z/components/Bad.tsx", "src/features/z/components/New.tsx"]);
   assert.deepEqual(scoped("src/shared/lib/parse.ts", "README.md").sort(), ["README.md", "src/shared/lib/parse.ts"]);
